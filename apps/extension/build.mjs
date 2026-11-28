@@ -21,22 +21,27 @@ const watch = process.argv.includes('--watch');
 
 mkdirSync(distDir, { recursive: true });
 
-function loadEnvPublicKeys() {
+function readExtensionEnv() {
   const envPath = join(here, '.env');
-  let raw = '{}';
-  if (existsSync(envPath)) {
-    const text = readFileSync(envPath, 'utf8');
-    const match = /^VITE_POLICY_PUBLIC_KEYS=(.*)$/m.exec(text);
-    if (match?.[1]) raw = match[1].trim();
+  const values = { apiBaseUrl: 'http://localhost:4000', publicKeys: {} };
+  if (!existsSync(envPath)) return values;
+  const text = readFileSync(envPath, 'utf8');
+  const keysLine = /^VITE_POLICY_PUBLIC_KEYS=(.*)$/m.exec(text);
+  if (keysLine?.[1]) {
+    try {
+      values.publicKeys = JSON.parse(keysLine[1].trim());
+    } catch {
+      // Keep the empty keyring; policies will fail verification loudly rather
+      // than being silently enforced with the wrong key.
+    }
   }
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return {};
-  }
+  const apiLine = /^VITE_API_BASE_URL=(.*)$/m.exec(text);
+  if (apiLine?.[1]) values.apiBaseUrl = apiLine[1].trim();
+  return values;
 }
 
-const publicKeys = loadEnvPublicKeys();
+const extensionEnv = readExtensionEnv();
+const publicKeys = extensionEnv.publicKeys;
 
 const common = {
   bundle: true,
@@ -48,6 +53,7 @@ const common = {
   logLevel: 'info',
   define: {
     __POLICY_PUBLIC_KEYS__: JSON.stringify(publicKeys),
+    __API_BASE_URL__: JSON.stringify(extensionEnv.apiBaseUrl),
     'process.env.NODE_ENV': JSON.stringify(watch ? 'development' : 'production'),
   },
   plugins: [

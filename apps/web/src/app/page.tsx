@@ -82,7 +82,10 @@ export default function DashboardPage() {
         ) : (
           <div className="empty">
             <p>No active focus session.</p>
-            <p className="hint">Open the FocusGuard extension and start a session to begin protecting your focus.</p>
+            <p className="hint">Define a goal, commit to a duration, and let the extension protect your focus.</p>
+            <Link href="/sessions/new" className="button primary sm mt">
+              Start a session
+            </Link>
           </div>
         )}
       </div>

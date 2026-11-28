@@ -36,14 +36,14 @@ export class SessionsService {
 
   constructor(
     @Inject(CONFIG) private readonly config: AppConfig,
-    private readonly repo: SessionsRepository,
-    private readonly goals: GoalsService,
-    private readonly restrictions: RestrictionsService,
-    private readonly devices: DevicesService,
-    private readonly builder: PolicyBuilderService,
-    private readonly signer: PolicySignerService,
-    private readonly summaries: SummariesService,
-    private readonly audit: AuditService,
+    @Inject(SessionsRepository) private readonly repo: SessionsRepository,
+    @Inject(GoalsService) private readonly goals: GoalsService,
+    @Inject(RestrictionsService) private readonly restrictions: RestrictionsService,
+    @Inject(DevicesService) private readonly devices: DevicesService,
+    @Inject(PolicyBuilderService) private readonly builder: PolicyBuilderService,
+    @Inject(PolicySignerService) private readonly signer: PolicySignerService,
+    @Inject(SummariesService) private readonly summaries: SummariesService,
+    @Inject(AuditService) private readonly audit: AuditService,
   ) {}
 
   async prepare(userId: string, input: PrepareSessionRequest): Promise<PrepareSessionResponse> {

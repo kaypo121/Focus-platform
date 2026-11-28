@@ -20,10 +20,10 @@ export class AuthService {
 
   constructor(
     @Inject(CONFIG) private readonly config: AppConfig,
-    private readonly repo: AuthRepository,
-    private readonly tokens: TokenService,
-    private readonly rateLimit: RateLimitService,
-    private readonly audit: AuditService,
+    @Inject(AuthRepository) private readonly repo: AuthRepository,
+    @Inject(TokenService) private readonly tokens: TokenService,
+    @Inject(RateLimitService) private readonly rateLimit: RateLimitService,
+    @Inject(AuditService) private readonly audit: AuditService,
   ) {}
 
   async register(input: RegisterRequest, meta: RequestMeta): Promise<AuthResponse> {

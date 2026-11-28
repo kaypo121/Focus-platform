@@ -1,4 +1,4 @@
-import { Body, Controller, HttpCode, Post } from '@nestjs/common';
+import { Body, Controller, HttpCode, Inject, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { activityBatchRequestSchema, type ActivityBatchRequest } from '@focusguard/contracts';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
@@ -10,7 +10,7 @@ import { EventsService } from './events.service';
 @ApiBearerAuth()
 @Controller('activity')
 export class EventsController {
-  constructor(private readonly events: EventsService) {}
+  constructor(@Inject(EventsService) private readonly events: EventsService) {}
 
   @Post('batch')
   @HttpCode(200)

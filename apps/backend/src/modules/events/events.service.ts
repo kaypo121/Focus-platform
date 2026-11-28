@@ -10,9 +10,9 @@ import { EventsRepository } from './events.repository';
 export class EventsService {
   constructor(
     @Inject(EventsRepository) private readonly repo: EventsRepository,
-    private readonly sessions: SessionsService,
-    private readonly summaries: SummariesService,
-    private readonly audit: AuditService,
+    @Inject(SessionsService) private readonly sessions: SessionsService,
+    @Inject(SummariesService) private readonly summaries: SummariesService,
+    @Inject(AuditService) private readonly audit: AuditService,
   ) {}
 
   async ingest(userId: string, input: ActivityBatchRequest): Promise<ActivityBatchResponse> {

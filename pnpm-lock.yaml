@@ -12,6 +12,19 @@ importers:
         specifier: ^5.7.3
         version: 5.9.3
 
+  ai/eval:
+    dependencies:
+      '@focusguard/contracts':
+        specifier: workspace:*
+        version: link:../../packages/contracts
+    devDependencies:
+      tsx:
+        specifier: ^4.19.3
+        version: 4.23.15
+      typescript:
+        specifier: ^5.7.3
+        version: 5.9.3
+
   apps/backend:
     dependencies:
       '@focusguard/contracts':

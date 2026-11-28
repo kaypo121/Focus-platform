@@ -1,0 +1,19 @@
+{
+  "name": "@focusguard/ai-eval",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Labelled evaluation harness for the goal-aware relevance classifier",
+  "scripts": {
+    "start": "pnpm --filter @focusguard/backend build && tsx src/run.ts",
+    "gate": "pnpm --filter @focusguard/backend build && tsx src/run.ts --gate",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@focusguard/contracts": "workspace:*"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3"
+  }
+}

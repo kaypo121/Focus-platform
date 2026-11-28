@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import type { CreateGoalRequest, Goal, UpdateGoalRequest } from '@focusguard/contracts';
 import { AppError } from '../../common/app-error';
 import { AuditService } from '../../common/audit.service';
@@ -8,8 +8,8 @@ import type { Goal as GoalRow } from '../../db/schema';
 @Injectable()
 export class GoalsService {
   constructor(
-    private readonly repo: GoalsRepository,
-    private readonly audit: AuditService,
+    @Inject(GoalsRepository) private readonly repo: GoalsRepository,
+    @Inject(AuditService) private readonly audit: AuditService,
   ) {}
 
   async list(userId: string): Promise<Goal[]> {

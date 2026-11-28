@@ -1,5 +1,5 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { eq, inArray } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import type { AccountExportResponse } from '@focusguard/contracts';
 import { DATABASE, type Database } from '../../db/db.module';
 import {
@@ -25,7 +25,7 @@ export class AccountService {
   constructor(
     @Inject(DATABASE) private readonly db: Database,
     @Inject(CONFIG) private readonly config: AppConfig,
-    private readonly audit: AuditService,
+    @Inject(AuditService) private readonly audit: AuditService,
   ) {}
 
   async export(userId: string): Promise<AccountExportResponse> {
@@ -166,9 +166,15 @@ export class AccountService {
 
     // Deleting the user cascades through every user-owned table (goals,
     // restrictions, sessions, snapshots, events, results, feedback,
-    // summaries, devices, tokens, idempotency keys, usage). Verified by the
-    // account deletion integration test.
-    await this.db.delete(users).where(eq(users.id, userId));
+    // summaries, devices, tokens, idempotency keys, usage).
+    //
+    // Policy snapshots are append-only, so the sanctioned cascade opts in for
+    // the duration of this transaction only. Verified by the account deletion
+    // integration test.
+    await this.db.transaction(async (tx) => {
+      await tx.execute(sql`set local focusguard.allow_snapshot_delete = 'on'`);
+      await tx.delete(users).where(eq(users.id, userId));
+    });
     await this.audit.record(null, 'account.deleted', { formerUserId: userId });
   }
 

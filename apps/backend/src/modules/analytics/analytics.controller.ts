@@ -1,4 +1,4 @@
-import { Controller, Get, Query } from '@nestjs/common';
+import { Controller, Get, Inject, Query } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
@@ -12,7 +12,7 @@ const historyQuery = z.object({ weeks: z.coerce.number().int().min(1).max(52).op
 @ApiBearerAuth()
 @Controller('analytics')
 export class AnalyticsController {
-  constructor(private readonly analytics: AnalyticsService) {}
+  constructor(@Inject(AnalyticsService) private readonly analytics: AnalyticsService) {}
 
   @Get('summary')
   @ApiOperation({ summary: 'This week vs last week behavioural indicators' })

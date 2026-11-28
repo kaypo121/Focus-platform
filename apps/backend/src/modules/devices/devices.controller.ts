@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Post } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Inject, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import {
   heartbeatRequestSchema,
@@ -15,7 +15,7 @@ import { DevicesService } from './devices.service';
 @ApiBearerAuth()
 @Controller('devices')
 export class DevicesController {
-  constructor(private readonly devices: DevicesService) {}
+  constructor(@Inject(DevicesService) private readonly devices: DevicesService) {}
 
   @Post('register')
   @ApiOperation({ summary: 'Register (or refresh) this browser extension as a device' })

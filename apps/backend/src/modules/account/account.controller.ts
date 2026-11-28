@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Post, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Inject, Post, UseInterceptors } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { deleteAccountRequestSchema, type DeleteAccountRequest } from '@focusguard/contracts';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
@@ -11,7 +11,7 @@ import { AccountService } from './account.service';
 @ApiBearerAuth()
 @Controller('account')
 export class AccountController {
-  constructor(private readonly account: AccountService) {}
+  constructor(@Inject(AccountService) private readonly account: AccountService) {}
 
   @Post('export')
   @HttpCode(200)

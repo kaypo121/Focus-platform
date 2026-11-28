@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: focusguard
+          POSTGRES_PASSWORD: focusguard
+          POSTGRES_DB: focusguard
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U focusguard -d focusguard"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgresql://focusguard:focusguard@localhost:5432/focusguard
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.19.0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Create local environment and a test signing keypair
+        run: |
+          cp .env.example .env
+          pnpm run keys:generate -- --write
+
+      - name: Build shared packages
+        run: pnpm build:packages
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Unit tests
+        run: pnpm test:unit
+
+      - name: Apply database migrations
+        run: pnpm db:migrate
+
+      - name: Integration tests (real PostgreSQL)
+        run: pnpm test:integration
+
+      - name: Classifier evaluation gate
+        run: pnpm --filter @focusguard/ai-eval gate
+
+      - name: Build backend, extension and web
+        run: pnpm build
+
+  docker:
+    needs: verify
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build backend image
+        run: docker build -f apps/backend/Dockerfile -t focusguard-api:${{ github.sha }} .
+      - name: Build web image
+        run: docker build -f apps/web/Dockerfile -t focusguard-web:${{ github.sha }} .

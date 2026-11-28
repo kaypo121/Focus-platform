@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Inject, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import {
   createGoalRequestSchema,
@@ -15,7 +15,7 @@ import { GoalsService } from './goals.service';
 @ApiBearerAuth()
 @Controller('goals')
 export class GoalsController {
-  constructor(private readonly goals: GoalsService) {}
+  constructor(@Inject(GoalsService) private readonly goals: GoalsService) {}
 
   @Get()
   @ApiOperation({ summary: 'List goals for the current account' })

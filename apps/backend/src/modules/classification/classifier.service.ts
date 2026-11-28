@@ -42,10 +42,10 @@ export class ClassifierService {
   constructor(
     @Inject(CONFIG) private readonly config: AppConfig,
     @Inject(CLASSIFIER_PROVIDER) private readonly provider: ClassifierProvider,
-    private readonly repo: ClassificationRepository,
-    private readonly sessions: SessionsService,
-    private readonly rateLimit: RateLimitService,
-    private readonly flags: FlagsService,
+    @Inject(ClassificationRepository) private readonly repo: ClassificationRepository,
+    @Inject(SessionsService) private readonly sessions: SessionsService,
+    @Inject(RateLimitService) private readonly rateLimit: RateLimitService,
+    @Inject(FlagsService) private readonly flags: FlagsService,
   ) {}
 
   async classify(userId: string, input: ClassifyRequest): Promise<ClassifyResponse> {

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Post, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Get, Inject, Post, UseInterceptors } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import type { ClassifyRequest, ClassifyResponse, FeedbackRequest } from '@focusguard/contracts';
 import { classifyRequestSchema, feedbackRequestSchema } from '@focusguard/contracts';
@@ -14,8 +14,8 @@ import { FeedbackService } from './feedback.service';
 @Controller()
 export class ClassificationController {
   constructor(
-    private readonly classifier: ClassifierService,
-    private readonly feedback: FeedbackService,
+    @Inject(ClassifierService) private readonly classifier: ClassifierService,
+    @Inject(FeedbackService) private readonly feedback: FeedbackService,
   ) {}
 
   @Post('classify')

@@ -6,6 +6,7 @@ import { useAuth } from '@/lib/auth';
 
 const NAV = [
   { href: '/', label: 'Dashboard' },
+  { href: '/sessions/new', label: 'Start session' },
   { href: '/goals', label: 'Goals' },
   { href: '/restrictions', label: 'Restrictions' },
   { href: '/history', label: 'History' },

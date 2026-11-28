@@ -1,4 +1,4 @@
-import { Module, type OnModuleInit } from '@nestjs/common';
+import { Inject, Module, type OnModuleInit } from '@nestjs/common';
 import { SessionsModule } from '../sessions/sessions.module';
 import { SummariesModule } from '../summaries/summaries.module';
 import { EventsController } from './events.controller';
@@ -13,7 +13,9 @@ import { RetentionService } from './retention.service';
   exports: [EventsService, RetentionService],
 })
 export class EventsModule implements OnModuleInit {
-  constructor(private readonly retention: RetentionService) {}
+  // Explicit @Inject: tsx/esbuild does not emit decorator metadata, so implicit
+  // constructor type injection would be undefined at runtime.
+  constructor(@Inject(RetentionService) private readonly retention: RetentionService) {}
 
   onModuleInit(): void {
     // Prune raw events on a schedule; safe to run on every instance because the

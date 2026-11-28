@@ -12,7 +12,7 @@ export class HealthController {
   constructor(
     @Inject(DATABASE) private readonly db: Database,
     @Inject(CONFIG) private readonly config: AppConfig,
-    private readonly classifier: ClassifierService,
+    @Inject(ClassifierService) private readonly classifier: ClassifierService,
   ) {}
 
   @Public()

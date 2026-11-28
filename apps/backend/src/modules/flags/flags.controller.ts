@@ -11,7 +11,7 @@ import { FlagsService } from './flags.service';
 export class FlagsController {
   constructor(
     @Inject(CONFIG) private readonly config: AppConfig,
-    private readonly flags: FlagsService,
+    @Inject(FlagsService) private readonly flags: FlagsService,
   ) {}
 
   @Get()

@@ -8,8 +8,8 @@ import { DevicesRepository } from './devices.repository';
 @Injectable()
 export class DevicesService {
   constructor(
-    private readonly repo: DevicesRepository,
-    private readonly audit: AuditService,
+    @Inject(DevicesRepository) private readonly repo: DevicesRepository,
+    @Inject(AuditService) private readonly audit: AuditService,
   ) {}
 
   async register(userId: string, input: RegisterDeviceRequest): Promise<Device> {

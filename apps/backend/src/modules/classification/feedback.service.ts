@@ -11,9 +11,9 @@ import { classificationFeedback } from '../../db/schema';
 export class FeedbackService {
   constructor(
     @Inject(DATABASE) private readonly db: Database,
-    private readonly repo: ClassificationRepository,
-    private readonly sessions: SessionsService,
-    private readonly audit: AuditService,
+    @Inject(ClassificationRepository) private readonly repo: ClassificationRepository,
+    @Inject(SessionsService) private readonly sessions: SessionsService,
+    @Inject(AuditService) private readonly audit: AuditService,
   ) {}
 
   async submit(userId: string, input: FeedbackRequest) {

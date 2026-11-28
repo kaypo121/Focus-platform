@@ -1,4 +1,4 @@
-import { Injectable, type CanActivate, type ExecutionContext, SetMetadata } from '@nestjs/common';
+import { Inject, Injectable, type CanActivate, type ExecutionContext, SetMetadata } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
 import { TokenService } from '../modules/auth/token.service';
@@ -22,8 +22,8 @@ export type RequestWithUser = Request & {
 @Injectable()
 export class JwtAuthGuard implements CanActivate {
   constructor(
-    private readonly reflector: Reflector,
-    private readonly tokens: TokenService,
+    @Inject(Reflector) private readonly reflector: Reflector,
+    @Inject(TokenService) private readonly tokens: TokenService,
   ) {}
 
   async canActivate(context: ExecutionContext): Promise<boolean> {

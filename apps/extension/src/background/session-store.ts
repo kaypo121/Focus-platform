@@ -1,4 +1,6 @@
-import { verifySignedPolicy, type SessionPolicy } from '@focusguard/policy-schema';
+import { parsePolicy, verifySignedPolicy, type SessionPolicy } from '@focusguard/policy-schema';
+import type { ActiveSessionResponse } from '@focusguard/contracts';
+import { apiRequest, isAuthenticated } from '../shared/api';
 import { verificationKeyring } from '../shared/config';
 import { getItem, removeItem, setItem } from '../shared/storage';
 import { STORAGE_KEYS } from '../shared/storage-keys';
@@ -101,8 +103,15 @@ export async function restoreEnforcement(): Promise<{
   rulesInstalled: number;
   degraded?: string;
 }> {
-  const session = await loadActiveSession();
-  if (!session) return { session: null, rulesInstalled: 0 };
+  let session = await loadActiveSession();
+  if (!session) {
+    // A session may have been committed from the web dashboard. Adopt it so
+    // enforcement starts in the browser without the user re-creating it here.
+    const adopted = await adoptServerSession();
+    if (!adopted) return { session: null, rulesInstalled: 0 };
+    session = await loadActiveSession();
+    if (!session) return { session: null, rulesInstalled: 0 };
+  }
 
   const verification = verifySignedPolicy(
     { payload: session.policy, signature: session.signature, keyId: session.keyId },
@@ -127,6 +136,58 @@ export async function restoreEnforcement(): Promise<{
     return { session, rulesInstalled, degraded: 'rules_missing' };
   }
   return { session, rulesInstalled };
+}
+
+let lastAdoptAttempt = 0;
+
+/**
+ * Fetches the current user's active session for this device and commits it
+ * locally. Used when a session is started from the web dashboard. Failures are
+ * silent: no session simply means there is nothing to enforce.
+ */
+export async function adoptServerSession(): Promise<boolean> {
+  if (Date.now() - lastAdoptAttempt < 15_000) return false;
+  lastAdoptAttempt = Date.now();
+
+  const auth = await isAuthenticated();
+  if (!auth) return false;
+
+  try {
+    const active = await apiRequest<ActiveSessionResponse>(
+      `/sessions/active?deviceId=${encodeURIComponent(auth.deviceId)}`,
+    );
+    if (
+      !active.session ||
+      active.session.status !== 'active' ||
+      !active.policy ||
+      !active.signature ||
+      !active.keyId
+    ) {
+      return false;
+    }
+    const parsed = parsePolicy(active.policy);
+    if (!parsed) return false;
+
+    const committed = await commitSignedPolicy({
+      policy: active.policy,
+      signature: active.signature,
+      keyId: active.keyId,
+      session: {
+        id: active.session.id,
+        goalTitle: active.session.goalTitle,
+        goalDescription: parsed.goal.description,
+        strictness: active.session.strictness,
+        startAt: active.session.startAt ?? parsed.startAt,
+        scheduledEndAt: active.session.scheduledEndAt ?? parsed.endAt,
+      },
+      userId: auth.userId,
+      deviceId: auth.deviceId,
+    });
+    return committed.ok;
+  } catch {
+    // Offline or signed out: nothing to adopt.
+    return false;
+  }
 }
 
 export async function currentRuleCount(): Promise<number> {

@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Inject, Injectable } from '@nestjs/common';
 import {
   CATEGORY_LABELS,
   isRestrictionCategory,
@@ -13,8 +13,8 @@ import type { RestrictionRule } from '../../db/schema';
 @Injectable()
 export class RestrictionsService {
   constructor(
-    private readonly repo: RestrictionsRepository,
-    private readonly audit: AuditService,
+    @Inject(RestrictionsRepository) private readonly repo: RestrictionsRepository,
+    @Inject(AuditService) private readonly audit: AuditService,
   ) {}
 
   async list(userId: string): Promise<Restriction[]> {

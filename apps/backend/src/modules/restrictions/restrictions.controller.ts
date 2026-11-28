@@ -4,6 +4,7 @@ import {
   Delete,
   Get,
   HttpCode,
+  Inject,
   Param,
   ParseUUIDPipe,
   Patch,
@@ -30,7 +31,7 @@ const updateRestrictionSchema = z.object({ value: domainValueSchema });
 @ApiBearerAuth()
 @Controller('restrictions')
 export class RestrictionsController {
-  constructor(private readonly restrictions: RestrictionsService) {}
+  constructor(@Inject(RestrictionsService) private readonly restrictions: RestrictionsService) {}
 
   @Get('categories')
   @ApiOperation({ summary: 'Available restriction categories and their descriptions' })

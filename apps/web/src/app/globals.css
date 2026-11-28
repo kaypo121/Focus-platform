@@ -180,6 +180,7 @@ textarea { resize: vertical; min-height: 72px; }
 
 /* Empty / states */
 .empty { text-align: center; color: var(--text-dim); padding: 32px 16px; }
+.selected-card { border-color: var(--primary); background: var(--primary-soft); }
 .spinner {
   width: 18px; height: 18px; border: 2px solid var(--border-strong);
   border-top-color: var(--primary); border-radius: 50%;

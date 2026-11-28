@@ -19,6 +19,7 @@ import {
   commitSignedPolicy,
   loadActiveSession,
   restoreEnforcement,
+  adoptServerSession,
   saveActiveSession,
   clearActiveSession,
   clearAllRules,
@@ -262,7 +263,13 @@ function buildBlockContext(
 // ---------------------------------------------------------------------------
 
 async function buildEnforcementView(): Promise<EnforcementView> {
-  const session = await loadActiveSession();
+  let session = await loadActiveSession();
+  if (!session) {
+    // Pick up a session committed from the web dashboard immediately.
+    await adoptServerSession();
+    session = await loadActiveSession();
+    if (session) await scheduleSessionEnd(session);
+  }
   const snapshot = await currentEnforcementSnapshot();
   const { now } = await trustedNow();
   const pending = await pendingEventCount();
@@ -522,6 +529,8 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     await handleSessionEnd();
   } else if (alarm.name === CONFIG.maintenanceAlarm) {
     await restoreEnforcement();
+    const session = await loadActiveSession();
+    if (session) await scheduleSessionEnd(session);
     await sendHeartbeat();
     await safeFlushEvents();
   }
@@ -560,6 +569,8 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 chrome.runtime.onStartup.addListener(async () => {
   await ensureMaintenanceAlarm();
   await restoreEnforcement();
+  const session = await loadActiveSession();
+  if (session) await scheduleSessionEnd(session);
   await sendHeartbeat();
   await safeFlushEvents();
 });
@@ -568,4 +579,6 @@ chrome.runtime.onStartup.addListener(async () => {
 void (async () => {
   await ensureMaintenanceAlarm();
   await restoreEnforcement();
+  const session = await loadActiveSession();
+  if (session) await scheduleSessionEnd(session);
 })();
