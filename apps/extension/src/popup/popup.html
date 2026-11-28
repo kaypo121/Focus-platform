@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>FocusGuard</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="logo" aria-hidden="true"></span>
+        <span class="brand-name">FocusGuard</span>
+      </div>
+      <span id="statusPill" class="pill pill-unknown" role="status">Unknown</span>
+    </header>
+
+    <main id="app">
+      <!-- Signed-out view -->
+      <section id="signedOut" class="view" hidden>
+        <p class="muted">Sign in to the web dashboard to start a focus session.</p>
+        <a id="openDashboard" class="button primary" href="http://localhost:3000/login" target="_blank" rel="noopener">Open dashboard</a>
+      </section>
+
+      <!-- Active session view -->
+      <section id="activeView" class="view" hidden>
+        <p class="label">Current goal</p>
+        <h2 id="activeGoal" class="goal-title">—</h2>
+        <div class="countdown" id="countdown" aria-live="polite">--:--</div>
+        <p class="muted" id="activeMeta"></p>
+        <div class="protection" id="protection"></div>
+        <div class="actions">
+          <button id="emergencyBtn" class="button danger" type="button">Emergency exit</button>
+        </div>
+        <div id="emergencyPanel" class="panel" hidden>
+          <label for="reasonCategory">Reason</label>
+          <select id="reasonCategory">
+            <option value="medical">Medical</option>
+            <option value="family_emergency">Family emergency</option>
+            <option value="work_emergency">Work emergency</option>
+            <option value="safety">Safety</option>
+            <option value="other">Other</option>
+          </select>
+          <label for="reasonText">Tell us what happened (required)</label>
+          <textarea id="reasonText" rows="2" placeholder="At least 10 characters"></textarea>
+          <div class="actions">
+            <button id="confirmEmergency" class="button danger" type="button">Request release</button>
+            <button id="cancelEmergency" class="button ghost" type="button">Cancel</button>
+          </div>
+          <p id="emergencyMsg" class="muted"></p>
+        </div>
+      </section>
+
+      <!-- No active session: create view -->
+      <section id="createView" class="view" hidden>
+        <label for="goalSelect">Goal</label>
+        <select id="goalSelect"></select>
+
+        <label for="duration">Duration</label>
+        <select id="duration">
+          <option value="25">25 minutes</option>
+          <option value="45">45 minutes</option>
+          <option value="60">1 hour</option>
+          <option value="90">1.5 hours</option>
+          <option value="120">2 hours</option>
+        </select>
+
+        <label for="strictness">Mode</label>
+        <select id="strictness">
+          <option value="normal">Normal</option>
+          <option value="strict">Strict</option>
+        </select>
+
+        <p class="label">Restrictions</p>
+        <div id="restrictionList" class="chips"></div>
+
+        <p id="strictWarning" class="warning" hidden>
+          Strict mode cannot be paused, shortened or edited. The only early exit is an emergency release with a cooldown.
+        </p>
+
+        <div class="actions">
+          <button id="startBtn" class="button primary" type="button">Start focus session</button>
+        </div>
+        <p id="createMsg" class="muted"></p>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span id="pendingEvents" class="muted"></span>
+    </footer>
+
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>

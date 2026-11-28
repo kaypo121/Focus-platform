@@ -1,7 +1,7 @@
 import { Injectable, type CanActivate, type ExecutionContext, SetMetadata } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
 import type { Request } from 'express';
-import { TokenService } from '../../modules/auth/token.service';
+import { TokenService } from '../modules/auth/token.service';
 import { AppError } from './app-error';
 
 export type AuthenticatedUser = {

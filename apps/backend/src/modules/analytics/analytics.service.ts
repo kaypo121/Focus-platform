@@ -36,13 +36,16 @@ export class AnalyticsService {
       this.activeDays(userId, currentStart, currentEnd),
     ]);
 
-    const totalDecisions = current.decisions + current.uncertain;
+    const totalDecisions = current.decisionsTotal + current.uncertainDecisions;
     return {
       current,
       previous,
       activeDays,
       classifier: {
-        uncertainRate: current.decisions > 0 ? current.uncertain / Math.max(1, current.decisions + current.uncertain) : 0,
+        uncertainRate:
+          current.decisionsTotal + current.uncertainDecisions > 0
+            ? current.uncertainDecisions / Math.max(1, current.decisionsTotal + current.uncertainDecisions)
+            : 0,
         overrideRate: totalDecisions > 0 ? current.overrides / totalDecisions : 0,
         avgLatencyMs: classifier.avgLatency,
         llmCallShare: classifier.total > 0 ? classifier.llm / classifier.total : 0,

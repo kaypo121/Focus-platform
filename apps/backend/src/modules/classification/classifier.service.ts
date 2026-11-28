@@ -208,7 +208,7 @@ export class ClassifierService {
         confidence: output.confidence,
         reason: output.reason,
         reasonCode,
-        source: this.provider.name === 'mock' ? 'fallback' : this.provider.name,
+        source: mapSource(this.provider.name),
         modelVersion: output.modelVersion,
         pageIdentity,
         latencyMs,
@@ -280,4 +280,11 @@ function sanitizePath(rawUrl: string): string {
   } catch {
     return '/';
   }
+}
+
+/** Maps a provider name to the public decision-source vocabulary. */
+function mapSource(name: 'openai' | 'heuristic' | 'mock'): 'llm' | 'heuristic' | 'fallback' {
+  if (name === 'openai') return 'llm';
+  if (name === 'heuristic') return 'heuristic';
+  return 'fallback';
 }

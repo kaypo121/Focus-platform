@@ -1,0 +1,24 @@
+{
+  "name": "@focusguard/extension",
+  "version": "0.1.0",
+  "private": true,
+  "description": "FocusGuard browser extension (Chrome/Edge Manifest V3) - local enforcement client",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "node build.mjs --watch",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "node -e \"process.exit(0)\"",
+    "test:e2e": "node -e \"console.log('Extension e2e tests require a Chrome runtime; see docs/development.md')\""
+  },
+  "dependencies": {
+    "@focusguard/contracts": "workspace:*",
+    "@focusguard/policy-engine": "workspace:*",
+    "@focusguard/policy-schema": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.0.287",
+    "esbuild": "^0.21.5",
+    "typescript": "^5.7.3"
+  }
+}

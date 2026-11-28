@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { CallHandler, ExecutionContext, Inject, Injectable, Logger, type NestInterceptor } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { and, eq } from 'drizzle-orm';
-import { lastValueFrom, of } from 'rxjs';
+import { lastValueFrom, of, type Observable } from 'rxjs';
 import { DATABASE, type Database } from '../db/db.module';
 import { idempotencyKeys } from '../db/schema';
 import { canonicalJson } from '@focusguard/policy-schema';
@@ -22,7 +22,7 @@ export class IdempotencyInterceptor implements NestInterceptor {
 
   constructor(@Inject(DATABASE) private readonly db: Database) {}
 
-  async intercept(context: ExecutionContext, next: CallHandler): Promise<unknown> {
+  async intercept(context: ExecutionContext, next: CallHandler): Promise<Observable<unknown>> {
     const http = context.switchToHttp();
     const request = http.getRequest<RequestWithUser & Request>();
     const response = http.getResponse<Response>();
@@ -56,7 +56,7 @@ export class IdempotencyInterceptor implements NestInterceptor {
       if (existing.responseJson !== null && existing.statusCode !== null) {
         response.status(existing.statusCode);
         response.setHeader('idempotent-replay', 'true');
-        return existing.responseJson;
+        return of(existing.responseJson);
       }
       // A concurrent request is still in flight; ask the client to retry.
       throw new AppError('CONFLICT', 'A request with this Idempotency-Key is still being processed.', 409);

@@ -1,0 +1,85 @@
+:root {
+  --bg: #0f1115;
+  --surface: #171a21;
+  --border: #2a2f3a;
+  --text: #e7ebf0;
+  --muted: #9aa4b2;
+  --primary: #4f8cff;
+  --primary-ink: #06122b;
+  --danger: #ff5c5c;
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+  padding: 24px;
+}
+
+.card {
+  width: 100%;
+  max-width: 460px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 28px;
+  text-align: center;
+}
+
+.icon {
+  width: 56px;
+  height: 56px;
+  margin: 0 auto 16px;
+  border-radius: 14px;
+  background: rgba(255, 92, 92, 0.14);
+  color: var(--danger);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 22px;
+}
+
+h1 { font-size: 20px; margin: 0 0 8px; }
+.reason { color: var(--muted); margin: 0 0 20px; line-height: 1.5; }
+
+.goal {
+  background: rgba(79, 140, 255, 0.08);
+  border: 1px solid rgba(79, 140, 255, 0.25);
+  border-radius: 12px;
+  padding: 14px;
+  text-align: left;
+  margin-bottom: 16px;
+}
+.label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.4px; color: var(--muted); margin: 0 0 4px; }
+.goal-title { font-weight: 600; margin: 0 0 4px; }
+.goal-desc { color: var(--muted); font-size: 13px; margin: 0; line-height: 1.4; }
+
+.source { font-size: 12px; color: var(--muted); margin: 0 0 18px; }
+
+.actions { display: flex; gap: 10px; }
+.button {
+  flex: 1;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+  border-radius: 10px;
+  padding: 11px 14px;
+  font-size: 14px;
+  cursor: pointer;
+  font-family: inherit;
+}
+.button.primary { background: var(--primary); color: var(--primary-ink); border-color: var(--primary); font-weight: 600; }
+.button.ghost { background: transparent; }
+.button:hover { filter: brightness(1.08); }
+
+.feedback { color: #35c26a; font-size: 13px; margin: 14px 0 0; }
+.manual-note { color: #f0a93b; font-size: 12px; margin: 14px 0 0; line-height: 1.4; }
+
+:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }

@@ -1,0 +1,571 @@
+import { evaluateActivity } from '@focusguard/policy-engine';
+import { hostnameFromUrl } from '@focusguard/contracts';
+import { CONFIG } from '../shared/config';
+import { isAuthenticated, setAuth, ApiError } from '../shared/api';
+import { getItem, setItem } from '../shared/storage';
+import { STORAGE_KEYS } from '../shared/storage-keys';
+import type { ActiveSession, EnforcementSnapshot, QueuedEvent } from '../shared/types';
+import type {
+  BlockContext,
+  EnforcementView,
+  PageSignals,
+  PopupState,
+  WorkerRequest,
+  WorkerResponse,
+} from '../shared/messages';
+import { isWorkerRequest } from '../shared/messages';
+import { trustedNow } from '../shared/time';
+import {
+  commitSignedPolicy,
+  loadActiveSession,
+  restoreEnforcement,
+  saveActiveSession,
+  clearActiveSession,
+  clearAllRules,
+} from './session-store';
+import { installRules, installedRuleCount } from './rules';
+import { enqueueEvent, flushEvents, pendingEventCount, safeFlushEvents } from './event-queue';
+import { classifyPage } from './classifier-client';
+import { sendHeartbeat, currentEnforcementSnapshot, setEnforcementSnapshot } from './heartbeat';
+import { prepareSession, startSession, completeSession, emergencyExit } from './session-api';
+import { storeBlockContext, loadBlockContext } from './block-context';
+
+/**
+ * FocusGuard service worker.
+ *
+ * Owns the active session, runs the deterministic policy engine, installs DNR
+ * rules, captures navigations, requests goal-aware classification, and reports
+ * health. It persists everything needed to reconstruct enforcement because MV3
+ * may terminate it at any time.
+ *
+ * Enforcement order is fixed and lives in the pure policy engine:
+ *   essential -> manual -> session rules -> AI -> uncertainty.
+ * DNR handles manual domain/category blocks in the network stack; this worker
+ * handles goal-aware AI decisions for everything else.
+ */
+
+const BLOCK_PAGE = chrome.runtime.getURL('block/block.html');
+const MANUAL_BLOCK_PAGE = `${BLOCK_PAGE}?reason=manual_block`;
+
+// In-memory capture of the original URL per tab before a DNR redirect, mirrored
+// to storage so the block page can recover it after the redirect.
+type PendingNav = Record<string, { url: string; at: number }>;
+const NAV_KEY = 'pendingNavigations';
+
+async function rememberNavigation(tabId: number, url: string): Promise<void> {
+  const nav = await getItem<PendingNav>(NAV_KEY, {});
+  nav[String(tabId)] = { url, at: Date.now() };
+  // Prune old entries.
+  for (const [key, value] of Object.entries(nav)) {
+    if (Date.now() - value.at > 5 * 60_000) delete nav[key];
+  }
+  await setItem(NAV_KEY, nav);
+}
+
+async function takeNavigation(tabId: number): Promise<string | null> {
+  const nav = await getItem<PendingNav>(NAV_KEY, {});
+  const entry = nav[String(tabId)];
+  if (!entry) return null;
+  delete nav[String(tabId)];
+  await setItem(NAV_KEY, nav);
+  return entry.url;
+}
+
+async function recordEvent(event: Omit<QueuedEvent, 'id' | 'occurredAt'> & Partial<Pick<QueuedEvent, 'id' | 'occurredAt'>>): Promise<void> {
+  await enqueueEvent({
+    id: event.id ?? crypto.randomUUID(),
+    occurredAt: event.occurredAt ?? new Date().toISOString(),
+    sessionId: event.sessionId,
+    deviceId: event.deviceId,
+    type: event.type,
+    payload: event.payload,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Alarms
+// ---------------------------------------------------------------------------
+
+async function scheduleSessionEnd(session: ActiveSession): Promise<void> {
+  const endMs = Date.parse(session.scheduledEndAt);
+  if (Number.isNaN(endMs)) return;
+  const delay = Math.max(1, endMs - Date.now());
+  await chrome.alarms.create(CONFIG.sessionEndAlarm, { when: Date.now() + delay });
+}
+
+async function ensureMaintenanceAlarm(): Promise<void> {
+  const existing = await chrome.alarms.get(CONFIG.maintenanceAlarm);
+  if (!existing) {
+    await chrome.alarms.create(CONFIG.maintenanceAlarm, { periodInMinutes: 1 });
+  }
+}
+
+async function handleSessionEnd(): Promise<void> {
+  const session = await loadActiveSession();
+  if (!session) return;
+  const { now } = await trustedNow();
+  if (now.getTime() < Date.parse(session.scheduledEndAt)) {
+    // Woke early (clock change); reschedule for the remaining time.
+    await scheduleSessionEnd(session);
+    return;
+  }
+  await completeActiveSession(session, 'elapsed');
+}
+
+async function completeActiveSession(session: ActiveSession, reason: 'elapsed' | 'device_reported'): Promise<void> {
+  const auth = await isAuthenticated();
+  await clearAllRules();
+  await clearActiveSession();
+  await setEnforcementSnapshot({
+    status: 'ok',
+    rulesInstalled: 0,
+    policyVerified: false,
+    permissionsOk: true,
+    activeSessionId: null,
+    updatedAt: new Date().toISOString(),
+  });
+  await chrome.alarms.clear(CONFIG.sessionEndAlarm);
+  if (auth) {
+    try {
+      await completeSession(session.sessionId, session.deviceId, new Date().toISOString());
+    } catch {
+      // Offline: the server finalises expired sessions authoritatively; the
+      // local session is already cleared and will reconcile on reconnect.
+    }
+    await recordEvent({
+      sessionId: session.sessionId,
+      deviceId: session.deviceId,
+      type: 'session_completed',
+      payload: { strictness: session.strictness },
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Enforcement
+// ---------------------------------------------------------------------------
+
+async function updateEnforcementStatus(patch: Partial<EnforcementSnapshot>): Promise<void> {
+  const current = await currentEnforcementSnapshot();
+  await setEnforcementSnapshot({ ...current, ...patch, updatedAt: new Date().toISOString() });
+}
+
+/**
+ * Goal-aware classification for a page the content script reported. Returns the
+ * block context when the page must be blocked, or null to allow it.
+ */
+async function evaluatePageForGoal(session: ActiveSession, signals: PageSignals): Promise<BlockContext | null> {
+  const domain = hostnameFromUrl(signals.url) ?? '';
+  const pageIdentity = signals.url;
+
+  // Fast path: the pure engine can decide without AI for essential/manual rules.
+  const preDecision = evaluateActivity(session.policy, new Date(), { url: signals.url });
+  if (preDecision.decision === 'block' && preDecision.reasonCode === 'manual_block') {
+    // DNR normally catches this first; handle defensively.
+    return buildBlockContext(session, 'block', 'manual_block', preDecision.detail, domain, pageIdentity, true, false);
+  }
+  if (preDecision.decision === 'allow' && (preDecision.reasonCode === 'essential' || preDecision.reasonCode === 'session_rule_allow')) {
+    return null;
+  }
+
+  const auth = await isAuthenticated();
+  if (!auth) return null;
+
+  const result = await classifyPage({
+    sessionId: session.sessionId,
+    deviceId: session.deviceId,
+    goalId: session.policy.goal.id,
+    signals,
+  });
+
+  if (!result.ok) {
+    // Classifier unavailable/offline: uncertainty -> allow, never block.
+    await recordEvent({
+      sessionId: session.sessionId,
+      deviceId: session.deviceId,
+      type: 'page_decision',
+      payload: { decision: 'uncertain', reasonCode: 'classifier_unavailable', domain, source: 'fallback' },
+    });
+    return null;
+  }
+
+  const classification = result.classification;
+  const source = classification.source === 'rule' ? 'cache' : classification.source;
+  const decision = evaluateActivity(session.policy, new Date(), {
+    url: signals.url,
+    classification: {
+      decision: classification.decision,
+      confidence: classification.confidence,
+      category: classification.category,
+      source,
+      modelVersion: classification.modelVersion,
+    },
+  });
+
+  await recordEvent({
+    sessionId: session.sessionId,
+    deviceId: session.deviceId,
+    type: 'page_decision',
+    payload: {
+      decision: decision.decision,
+      reasonCode: decision.reasonCode,
+      source: classification.source,
+      category: classification.category,
+      confidence: classification.confidence,
+      domain,
+    },
+  });
+
+  if (decision.decision === 'block') {
+    return buildBlockContext(
+      session,
+      'block',
+      decision.reasonCode,
+      classification.reason,
+      domain,
+      result.pageIdentity,
+      false,
+      true,
+    );
+  }
+  // allow or uncertain -> do not block.
+  return null;
+}
+
+function buildBlockContext(
+  session: ActiveSession,
+  decision: 'block' | 'uncertain',
+  reasonCode: string,
+  detail: string | undefined,
+  domain: string,
+  pageIdentity: string,
+  manual: boolean,
+  aiBlock: boolean,
+): BlockContext {
+  return {
+    decision,
+    reasonCode,
+    detail,
+    goalTitle: session.goalTitle,
+    goalDescription: session.goalDescription,
+    strictness: session.strictness,
+    manual,
+    aiBlock,
+    pageIdentity,
+    domain,
+    targetUrl: pageIdentity,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Message handling
+// ---------------------------------------------------------------------------
+
+async function buildEnforcementView(): Promise<EnforcementView> {
+  const session = await loadActiveSession();
+  const snapshot = await currentEnforcementSnapshot();
+  const { now } = await trustedNow();
+  const pending = await pendingEventCount();
+  const remainingSeconds = session ? Math.max(0, Math.floor((Date.parse(session.scheduledEndAt) - now.getTime()) / 1000)) : 0;
+  return {
+    status: snapshot.status,
+    reason: snapshot.reason,
+    activeSessionId: session?.sessionId ?? null,
+    goalTitle: session?.goalTitle ?? null,
+    strictness: session?.strictness ?? null,
+    scheduledEndAt: session?.scheduledEndAt ?? null,
+    serverNow: now.toISOString(),
+    remainingSeconds,
+    policyVerified: snapshot.policyVerified,
+    rulesInstalled: snapshot.rulesInstalled,
+    pendingEvents: pending,
+  };
+}
+
+async function handleStartSession(input: {
+  goalId: string;
+  durationMinutes: number;
+  strictness: 'normal' | 'strict';
+  restrictionIds: string[];
+}): Promise<Record<string, unknown>> {
+  const auth = await isAuthenticated();
+  if (!auth) throw new ApiError('UNAUTHENTICATED', 'Sign in to start a session.', 401);
+
+  const existing = await loadActiveSession();
+  if (existing) throw new ApiError('CONFLICT', 'A focus session is already active.', 409);
+
+  const prepared = await prepareSession({ ...input, deviceId: auth.deviceId });
+  const started = await startSession(prepared.session.id);
+
+  const committed = await commitSignedPolicy({
+    policy: started.policy,
+    signature: started.signature,
+    keyId: started.keyId,
+    session: {
+      id: started.session.id,
+      goalTitle: prepared.preview.goalTitle,
+      goalDescription: prepared.preview.goalDescription,
+      strictness: input.strictness,
+      startAt: started.session.startAt ?? prepared.preview.startAt,
+      scheduledEndAt: started.session.scheduledEndAt ?? prepared.preview.expectedEndAt,
+    },
+    userId: auth.userId,
+    deviceId: auth.deviceId,
+  });
+  if (!committed.ok) {
+    throw new ApiError('SESSION_STATE_INVALID', `Policy rejected: ${committed.reason}`, 400);
+  }
+
+  const active = await loadActiveSession();
+  if (active) await scheduleSessionEnd(active);
+  await ensureMaintenanceAlarm();
+
+  await recordEvent({
+    sessionId: started.session.id,
+    deviceId: auth.deviceId,
+    type: 'session_started',
+    payload: { strictness: input.strictness, durationMinutes: input.durationMinutes, goalId: input.goalId },
+  });
+
+  return { sessionId: started.session.id, scheduledEndAt: active?.scheduledEndAt ?? null };
+}
+
+async function handleEmergencyExit(input: { reasonCategory: string; reason: string }): Promise<Record<string, unknown>> {
+  const auth = await isAuthenticated();
+  if (!auth) throw new ApiError('UNAUTHENTICATED', 'Sign in first.', 401);
+  const session = await loadActiveSession();
+  if (!session) throw new ApiError('RESOURCE_NOT_FOUND', 'No active session.', 404);
+
+  let response;
+  try {
+    response = await emergencyExit(session.sessionId, {
+      deviceId: auth.deviceId,
+      reasonCategory: input.reasonCategory,
+      reason: input.reason,
+    });
+  } catch (error) {
+    if (error instanceof ApiError && error.code === 'COOLDOWN_ACTIVE') {
+      return { status: 'cooldown', message: error.message };
+    }
+    throw error;
+  }
+
+  if (response.status === 'cooldown') {
+    return { status: 'cooldown', availableAt: response.availableAt, cooldownSeconds: response.cooldownSeconds };
+  }
+
+  // Verify the signed release before unlocking. A forged/unsigned release never unlocks.
+  const { verifySignedRelease } = await import('@focusguard/policy-schema');
+  const verification = verifySignedRelease(response.release, {
+    now: new Date(),
+    keyring: (await import('../shared/config')).verificationKeyring(),
+    sessionId: session.sessionId,
+    deviceId: session.deviceId,
+    userId: auth.userId,
+  });
+  if (!verification.ok || !response.release) {
+    throw new ApiError('SESSION_STATE_INVALID', `Release rejected: ${verification.ok ? 'missing release' : verification.message}`, 400);
+  }
+
+  await setItem(STORAGE_KEYS.emergencyRelease, response.release);
+  const released: ActiveSession = { ...session, releasedAt: new Date().toISOString() };
+  await saveActiveSession(released);
+  await clearAllRules();
+  await clearActiveSession();
+  await chrome.alarms.clear(CONFIG.sessionEndAlarm);
+  await updateEnforcementStatus({ status: 'ok', rulesInstalled: 0, policyVerified: false, activeSessionId: null });
+
+  await recordEvent({
+    sessionId: session.sessionId,
+    deviceId: session.deviceId,
+    type: 'emergency_exit',
+    payload: { emergencyReasonCategory: input.reasonCategory, note: 'released' },
+  });
+
+  return { status: 'released' };
+}
+
+async function handleRecordOverride(input: {
+  pageIdentity: string;
+  url: string;
+  domain: string;
+}): Promise<void> {
+  const auth = await isAuthenticated();
+  const session = await loadActiveSession();
+  if (!auth || !session) return;
+  // Only AI blocks can be overridden; manual blocks never reach here.
+  const { getItem: get, setItem: set } = await import('../shared/storage');
+  const overrides = await get<Record<string, string>>(STORAGE_KEYS.overrides, {});
+  overrides[input.pageIdentity] = new Date().toISOString();
+  await set(STORAGE_KEYS.overrides, overrides);
+  await recordEvent({
+    sessionId: session.sessionId,
+    deviceId: session.deviceId,
+    type: 'override_used',
+    payload: { domain: input.domain },
+  });
+}
+
+async function handleRecordFeedback(input: {
+  pageIdentity: string;
+  url: string;
+  domain: string;
+  classifierDecision: 'allow' | 'block' | 'uncertain';
+  userLabel: 'relevant' | 'irrelevant';
+  note?: string;
+}): Promise<void> {
+  const auth = await isAuthenticated();
+  const session = await loadActiveSession();
+  if (!auth || !session) return;
+  const { apiRequest } = await import('../shared/api');
+  try {
+    await apiRequest('/feedback', {
+      method: 'POST',
+      body: {
+        sessionId: session.sessionId,
+        pageIdentity: input.pageIdentity,
+        url: input.url,
+        domain: input.domain,
+        classifierDecision: input.classifierDecision,
+        userLabel: input.userLabel,
+        ...(input.note ? { note: input.note } : {}),
+      },
+    });
+  } catch {
+    // Feedback is best-effort; never block the user on it.
+  }
+  await recordEvent({
+    sessionId: session.sessionId,
+    deviceId: session.deviceId,
+    type: 'decision_marked_wrong',
+    payload: { domain: input.domain, note: input.userLabel },
+  });
+}
+
+async function handleGetBlockContext(url: string): Promise<BlockContext | null> {
+  const session = await loadActiveSession();
+  if (!session) return null;
+  const domain = hostnameFromUrl(url) ?? '';
+  // Manual blocks arrive via DNR redirect with reason=manual_block.
+  return buildBlockContext(session, 'block', 'manual_block', 'This site is on your block list.', domain, url, true, false);
+}
+
+async function dispatch(request: WorkerRequest, sender: chrome.runtime.MessageSender): Promise<unknown> {
+  switch (request.type) {
+    case 'getPopupState': {
+      const view = await buildEnforcementView();
+      const auth = await isAuthenticated();
+      const state: PopupState = {
+        ...view,
+        authenticated: Boolean(auth),
+        email: auth?.email ?? null,
+      };
+      return state;
+    }
+    case 'getEnforcementView':
+      return buildEnforcementView();
+    case 'startSession':
+      return handleStartSession(request);
+    case 'emergencyExit':
+      return handleEmergencyExit(request);
+    case 'classifyPage': {
+      const session = await loadActiveSession();
+      if (!session) return { block: false } as const;
+      const context = await evaluatePageForGoal(session, request.signals);
+      if (!context) return { block: false } as const;
+      const contextId = await storeBlockContext(context);
+      return { block: true, contextId } as const;
+    }
+    case 'recordOverride':
+      return handleRecordOverride(request);
+    case 'recordFeedback':
+      return handleRecordFeedback(request);
+    case 'flushEvents':
+      return { accepted: await flushEvents() };
+    case 'heartbeat':
+      await sendHeartbeat();
+      return { ok: true };
+    case 'getBlockContext': {
+      const tabId = sender.tab?.id;
+      let url = request.url;
+      if (tabId !== undefined) {
+        const remembered = await takeNavigation(tabId);
+        if (remembered) url = remembered;
+      }
+      return handleGetBlockContext(url);
+    }
+    case 'unlocked':
+      return { ok: true };
+    default:
+      throw new ApiError('VALIDATION_ERROR', 'Unknown message type.', 400);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Lifecycle wiring
+// ---------------------------------------------------------------------------
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!isWorkerRequest(message)) return false;
+  dispatch(message, sender)
+    .then((data) => sendResponse({ ok: true, data } satisfies WorkerResponse))
+    .catch((error: unknown) => {
+      const code = error instanceof ApiError ? error.code : 'INTERNAL_ERROR';
+      const text = error instanceof Error ? error.message : 'Unexpected error';
+      sendResponse({ ok: false, error: { code, message: text } } satisfies WorkerResponse);
+    });
+  return true; // async
+});
+
+chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (alarm.name === CONFIG.sessionEndAlarm) {
+    await handleSessionEnd();
+  } else if (alarm.name === CONFIG.maintenanceAlarm) {
+    await restoreEnforcement();
+    await sendHeartbeat();
+    await safeFlushEvents();
+  }
+});
+
+chrome.webNavigation.onBeforeNavigate.addListener(
+  (details) => {
+    if (details.frameId !== 0) return;
+    if (details.url.startsWith('http://') || details.url.startsWith('https://')) {
+      void rememberNavigation(details.tabId, details.url);
+    }
+  },
+  { url: [{ urlMatches: '^https?://.*' }] },
+);
+
+chrome.tabs.onRemoved.addListener(async (tabId) => {
+  const nav = await getItem<PendingNav>(NAV_KEY, {});
+  if (nav[String(tabId)]) {
+    delete nav[String(tabId)];
+    await setItem(NAV_KEY, nav);
+  }
+});
+
+chrome.runtime.onInstalled.addListener(async (details) => {
+  await ensureMaintenanceAlarm();
+  await restoreEnforcement();
+  if (details.reason === 'install' || details.reason === 'update') {
+    // Reinstall rules and report degraded status honestly if anything is off.
+    const result = await restoreEnforcement();
+    if (result.degraded) {
+      await updateEnforcementStatus({ status: 'degraded', reason: result.degraded });
+    }
+  }
+});
+
+chrome.runtime.onStartup.addListener(async () => {
+  await ensureMaintenanceAlarm();
+  await restoreEnforcement();
+  await sendHeartbeat();
+  await safeFlushEvents();
+});
+
+// Top-level: on every worker wake, attempt to restore enforcement and reconcile.
+void (async () => {
+  await ensureMaintenanceAlarm();
+  await restoreEnforcement();
+})();

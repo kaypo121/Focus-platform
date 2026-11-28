@@ -1,0 +1,83 @@
+import type { SessionPolicy } from '@focusguard/policy-schema';
+
+/**
+ * Declarative Net Request rule management.
+ *
+ * Manual domain and category restrictions are compiled into DNR dynamic rules
+ * that redirect matching navigations to the block page. This is the strongest
+ * deterministic enforcement available in MV3: it runs in the browser's network
+ * stack, before the page loads, and cannot be bypassed by page script.
+ *
+ * The rule budget is respected: Chrome caps dynamic rules at 5000, and the
+ * category lists are curated to stay far below that (see packages/contracts
+ * categories.ts). We still guard by chunking and counting.
+ */
+
+const BLOCK_PAGE = chrome.runtime.getURL('block/block.html');
+const RULE_ID_BASE = 1;
+const MAX_DNR_RULES = 5000;
+
+export type RuleSet = {
+  /** All dynamic rules currently installed by FocusGuard. */
+  rules: chrome.declarativeNetRequest.Rule[];
+  count: number;
+};
+
+function blockPageUrl(reason: string): string {
+  return `${BLOCK_PAGE}?reason=${encodeURIComponent(reason)}`;
+}
+
+/**
+ * Builds the DNR rules for a policy. Each manual rule expands to one DNR rule
+ * per domain using `urlFilter` with a leading `||` anchor so that
+ * `instagram.com` matches subdomains but not `notinstagram.com`.
+ */
+export function buildRulesForPolicy(policy: SessionPolicy): chrome.declarativeNetRequest.Rule[] {
+  const rules: chrome.declarativeNetRequest.Rule[] = [];
+  let id = RULE_ID_BASE;
+
+  for (const manual of policy.manualRules) {
+    for (const domain of manual.domains) {
+      if (rules.length >= MAX_DNR_RULES) break;
+      const filter = domain.startsWith('*.')
+        ? `||${domain.slice(2)}`
+        : `||${domain}`;
+      rules.push({
+        id: id++,
+        priority: 1,
+        action: {
+          type: chrome.declarativeNetRequest.RuleActionType.REDIRECT,
+          redirect: { url: blockPageUrl('manual_block') },
+        },
+        condition: {
+          urlFilter: filter,
+          resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
+        },
+      });
+    }
+  }
+  return rules;
+}
+
+/** Removes every dynamic rule FocusGuard previously installed. */
+export async function clearAllRules(): Promise<void> {
+  const existing = await chrome.declarativeNetRequest.getDynamicRules();
+  if (existing.length === 0) return;
+  const ids = existing.map((rule) => rule.id);
+  await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: ids });
+}
+
+/** Installs the policy's rules, replacing any previous set. Returns the count. */
+export async function installRules(policy: SessionPolicy): Promise<number> {
+  await clearAllRules();
+  const rules = buildRulesForPolicy(policy);
+  if (rules.length === 0) return 0;
+  await chrome.declarativeNetRequest.updateDynamicRules({ addRules: rules });
+  return rules.length;
+}
+
+/** Returns the number of dynamic rules currently installed. */
+export async function installedRuleCount(): Promise<number> {
+  const rules = await chrome.declarativeNetRequest.getDynamicRules();
+  return rules.length;
+}

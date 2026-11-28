@@ -499,5 +499,3 @@ export function toSession(row: FocusSessionRow): FocusSession {
   };
 }
 
-export { toSession };
-
