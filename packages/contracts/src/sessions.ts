@@ -1,0 +1,152 @@
+import { z } from 'zod';
+
+export const SESSION_STATUSES = ['configuring', 'ready', 'active', 'completed', 'unlocked'] as const;
+export type SessionStatus = (typeof SESSION_STATUSES)[number];
+
+export const STRICTNESS_LEVELS = ['normal', 'strict'] as const;
+export type Strictness = (typeof STRICTNESS_LEVELS)[number];
+
+export const MIN_DURATION_MINUTES = 5;
+export const MAX_DURATION_MINUTES = 480;
+
+export const EMERGENCY_REASON_CATEGORIES = [
+  'medical',
+  'family_emergency',
+  'work_emergency',
+  'safety',
+  'other',
+] as const;
+export type EmergencyReasonCategory = (typeof EMERGENCY_REASON_CATEGORIES)[number];
+
+export const prepareSessionRequestSchema = z.object({
+  goalId: z.string().uuid(),
+  durationMinutes: z.number().int().min(MIN_DURATION_MINUTES).max(MAX_DURATION_MINUTES),
+  strictness: z.enum(STRICTNESS_LEVELS),
+  restrictionIds: z.array(z.string().uuid()).max(100).default([]),
+  deviceId: z.string().uuid(),
+});
+export type PrepareSessionRequest = z.infer<typeof prepareSessionRequestSchema>;
+
+export const sessionSchema = z.object({
+  id: z.string().uuid(),
+  goalId: z.string().uuid(),
+  goalTitle: z.string(),
+  deviceId: z.string().uuid().nullable(),
+  status: z.enum(SESSION_STATUSES),
+  strictness: z.enum(STRICTNESS_LEVELS),
+  durationMinutes: z.number().int(),
+  startAt: z.string().nullable(),
+  scheduledEndAt: z.string().nullable(),
+  actualEndAt: z.string().nullable(),
+  completedReason: z.enum(['elapsed', 'emergency_release', 'device_reported', 'expired']).nullable(),
+  createdAt: z.string(),
+});
+export type FocusSession = z.infer<typeof sessionSchema>;
+
+export const prepareSessionResponseSchema = z.object({
+  session: sessionSchema,
+  preview: z.object({
+    goalTitle: z.string(),
+    goalDescription: z.string(),
+    durationMinutes: z.number().int(),
+    startAt: z.string(),
+    expectedEndAt: z.string(),
+    strictness: z.enum(STRICTNESS_LEVELS),
+    restrictions: z.array(z.object({ kind: z.enum(['domain', 'category']), value: z.string(), label: z.string() })),
+    warnings: z.array(z.string()),
+  }),
+  serverTime: z.string(),
+});
+export type PrepareSessionResponse = z.infer<typeof prepareSessionResponseSchema>;
+
+export const startSessionResponseSchema = z.object({
+  session: sessionSchema,
+  policy: z.record(z.unknown()),
+  signature: z.string(),
+  keyId: z.string(),
+  serverTime: z.string(),
+});
+export type StartSessionResponse = z.infer<typeof startSessionResponseSchema>;
+
+export const sessionActionResponseSchema = z.object({
+  session: sessionSchema,
+  serverTime: z.string(),
+});
+export type SessionActionResponse = z.infer<typeof sessionActionResponseSchema>;
+
+export const activeSessionResponseSchema = z.object({
+  session: sessionSchema.nullable(),
+  policy: z.record(z.unknown()).nullable(),
+  signature: z.string().nullable(),
+  keyId: z.string().nullable(),
+  serverTime: z.string(),
+});
+export type ActiveSessionResponse = z.infer<typeof activeSessionResponseSchema>;
+
+export const emergencyExitRequestSchema = z.object({
+  deviceId: z.string().uuid(),
+  reasonCategory: z.enum(EMERGENCY_REASON_CATEGORIES),
+  reason: z.string().trim().min(10, 'Please describe the emergency (at least 10 characters).').max(500),
+});
+export type EmergencyExitRequest = z.infer<typeof emergencyExitRequestSchema>;
+
+export const emergencyReleasePayloadSchema = z.object({
+  releaseId: z.string().uuid(),
+  sessionId: z.string().uuid(),
+  userId: z.string().uuid(),
+  deviceId: z.string().uuid(),
+  issuedAt: z.string(),
+  notBefore: z.string(),
+  expiresAt: z.string(),
+  keyId: z.string(),
+  nonce: z.string(),
+});
+export type EmergencyReleasePayload = z.infer<typeof emergencyReleasePayloadSchema>;
+
+export const emergencyExitResponseSchema = z.object({
+  cooldownSeconds: z.number().int(),
+  availableAt: z.string(),
+  status: z.enum(['cooldown', 'released']),
+  release: z
+    .object({
+      payload: emergencyReleasePayloadSchema,
+      signature: z.string(),
+      keyId: z.string(),
+    })
+    .nullable(),
+  session: sessionSchema,
+});
+export type EmergencyExitResponse = z.infer<typeof emergencyExitResponseSchema>;
+
+export const completeSessionRequestSchema = z.object({
+  deviceId: z.string().uuid(),
+  endedAt: z.string(),
+  reason: z.enum(['elapsed', 'device_reported']),
+});
+export type CompleteSessionRequest = z.infer<typeof completeSessionRequestSchema>;
+
+/** Valid lifecycle transitions. Anything else is rejected by the service. */
+export const ALLOWED_TRANSITIONS: Record<SessionStatus, readonly SessionStatus[]> = {
+  configuring: ['ready', 'completed'],
+  ready: ['active', 'completed'],
+  active: ['completed', 'unlocked'],
+  completed: [],
+  unlocked: [],
+};
+
+export function canTransition(from: SessionStatus, to: SessionStatus): boolean {
+  return ALLOWED_TRANSITIONS[from]?.includes(to) ?? false;
+}
+
+/** Strict sessions may only end early through a signed emergency release. */
+export function isEarlyEndAllowed(
+  strictness: Strictness,
+  from: SessionStatus,
+  to: SessionStatus,
+  viaSignedRelease: boolean,
+): boolean {
+  if (!canTransition(from, to)) return false;
+  if (to !== 'unlocked') return true;
+  if (strictness === 'normal') return true;
+  return viaSignedRelease;
+}

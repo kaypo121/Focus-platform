@@ -1,0 +1,54 @@
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
+import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
+import {
+  createGoalRequestSchema,
+  updateGoalRequestSchema,
+  type CreateGoalRequest,
+  type UpdateGoalRequest,
+} from '@focusguard/contracts';
+import { ZodValidationPipe } from '../../common/zod-validation.pipe';
+import { CurrentUser } from '../../common/current-user.decorator';
+import type { AuthenticatedUser } from '../../common/jwt-auth.guard';
+import { GoalsService } from './goals.service';
+
+@ApiTags('goals')
+@ApiBearerAuth()
+@Controller('goals')
+export class GoalsController {
+  constructor(private readonly goals: GoalsService) {}
+
+  @Get()
+  @ApiOperation({ summary: 'List goals for the current account' })
+  async list(@CurrentUser() user: AuthenticatedUser) {
+    return { goals: await this.goals.list(user.id) };
+  }
+
+  @Get(':id')
+  get(@CurrentUser() user: AuthenticatedUser, @Param('id', new ParseUUIDPipe()) id: string) {
+    return this.goals.get(user.id, id);
+  }
+
+  @Post()
+  @ApiOperation({ summary: 'Create a goal' })
+  create(
+    @CurrentUser() user: AuthenticatedUser,
+    @Body(new ZodValidationPipe(createGoalRequestSchema)) body: CreateGoalRequest,
+  ) {
+    return this.goals.create(user.id, body);
+  }
+
+  @Patch(':id')
+  update(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body(new ZodValidationPipe(updateGoalRequestSchema)) body: UpdateGoalRequest,
+  ) {
+    return this.goals.update(user.id, id, body);
+  }
+
+  @Delete(':id')
+  @HttpCode(204)
+  async delete(@CurrentUser() user: AuthenticatedUser, @Param('id', new ParseUUIDPipe()) id: string) {
+    await this.goals.delete(user.id, id);
+  }
+}

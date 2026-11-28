@@ -1,0 +1,36 @@
+{
+  "name": "focusguard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "FocusGuard - goal-aware focus platform (Chrome extension + web dashboard + NestJS API)",
+  "packageManager": "pnpm@10.19.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build:packages": "pnpm --filter @focusguard/contracts build && pnpm --filter @focusguard/policy-schema build && pnpm --filter @focusguard/policy-engine build && pnpm --filter @focusguard/test-fixtures build",
+    "build": "pnpm build:packages && pnpm --filter @focusguard/backend build && pnpm --filter @focusguard/extension build && pnpm --filter @focusguard/web build",
+    "dev": "pnpm build:packages && pnpm --parallel --filter \"./apps/**\" dev",
+    "dev:packages": "pnpm --parallel --filter \"./packages/**\" dev",
+    "lint": "pnpm -r --if-present lint",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm -r --if-present test",
+    "test:unit": "pnpm build:packages && pnpm --filter @focusguard/contracts test && pnpm --filter @focusguard/policy-schema test && pnpm --filter @focusguard/policy-engine test && pnpm --filter @focusguard/backend test:unit",
+    "test:integration": "pnpm build:packages && pnpm --filter @focusguard/backend test:integration",
+    "test:e2e": "pnpm --filter @focusguard/extension test:e2e",
+    "test:classifier": "pnpm build:packages && pnpm --filter @focusguard/ai-eval start",
+    "db:generate": "pnpm --filter @focusguard/backend db:generate",
+    "db:migrate": "pnpm --filter @focusguard/backend db:migrate",
+    "db:seed": "pnpm --filter @focusguard/backend db:seed",
+    "keys:generate": "node scripts/generate-keys.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild",
+      "@node-rs/argon2"
+    ]
+  }
+}

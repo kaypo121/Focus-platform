@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: focusguard-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: focusguard
+      POSTGRES_PASSWORD: focusguard
+      POSTGRES_DB: focusguard
+    ports:
+      - "5432:5432"
+    volumes:
+      - focusguard-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U focusguard -d focusguard"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  focusguard-pgdata:
