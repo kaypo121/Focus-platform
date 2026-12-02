@@ -8,6 +8,7 @@ import {
   classificationFeedback,
   classificationResults,
   devices,
+  emergencyReleases,
   focusSessions,
   goals,
   restrictionRules,
@@ -41,7 +42,7 @@ export class AccountService {
           .where(inArray(sessionPolicySnapshots.sessionId, sessionIds))
       : [];
 
-    const [deviceRows, goalRows, restrictionRows, eventRows, resultRows, feedbackRows, summaryRows, auditRows] =
+    const [deviceRows, goalRows, restrictionRows, eventRows, resultRows, feedbackRows, summaryRows, releaseRows, auditRows] =
       await Promise.all([
         this.db.select().from(devices).where(eq(devices.userId, userId)),
         this.db.select().from(goals).where(eq(goals.userId, userId)),
@@ -54,6 +55,7 @@ export class AccountService {
         sessionIds.length
           ? this.db.select().from(sessionSummaries).where(inArray(sessionSummaries.sessionId, sessionIds))
           : Promise.resolve([]),
+        this.db.select().from(emergencyReleases).where(eq(emergencyReleases.userId, userId)),
         this.db.select().from(auditLogs).where(eq(auditLogs.userId, userId)),
       ]);
 
@@ -142,6 +144,19 @@ export class AccountService {
         blocks: row.blocks,
         overrides: row.overrides,
         completionStatus: row.completionStatus,
+      })),
+      emergencyReleases: releaseRows.map((row) => ({
+        id: row.id,
+        sessionId: row.sessionId,
+        deviceId: row.deviceId,
+        reasonCategory: row.reasonCategory,
+        reason: row.reason,
+        requestedAt: row.requestedAt.toISOString(),
+        availableAt: row.availableAt.toISOString(),
+        releasedAt: row.releasedAt?.toISOString() ?? null,
+        keyId: row.keyId,
+        signature: row.signature,
+        payload: row.payload,
       })),
       auditLogs: auditRows.map((row) => ({
         id: row.id,

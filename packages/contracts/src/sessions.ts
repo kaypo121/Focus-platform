@@ -9,6 +9,27 @@ export type Strictness = (typeof STRICTNESS_LEVELS)[number];
 export const MIN_DURATION_MINUTES = 5;
 export const MAX_DURATION_MINUTES = 480;
 
+export const ACTIVITY_TYPES = [
+  'study',
+  'coding',
+  'writing',
+  'reading',
+  'research',
+  'design',
+  'meeting',
+  'admin',
+  'creative',
+  'custom',
+] as const;
+export type ActivityType = (typeof ACTIVITY_TYPES)[number];
+
+export const activitySchema = z.object({
+  type: z.enum(ACTIVITY_TYPES),
+  title: z.string().trim().min(2, 'Activity title is required.').max(120),
+  description: z.string().trim().max(2000).optional().default(''),
+});
+export type Activity = z.infer<typeof activitySchema>;
+
 export const EMERGENCY_REASON_CATEGORIES = [
   'medical',
   'family_emergency',
@@ -19,18 +40,30 @@ export const EMERGENCY_REASON_CATEGORIES = [
 export type EmergencyReasonCategory = (typeof EMERGENCY_REASON_CATEGORIES)[number];
 
 export const prepareSessionRequestSchema = z.object({
-  goalId: z.string().uuid(),
+  goalId: z.string().uuid().optional(),
+  activity: activitySchema.optional(),
   durationMinutes: z.number().int().min(MIN_DURATION_MINUTES).max(MAX_DURATION_MINUTES),
   strictness: z.enum(STRICTNESS_LEVELS),
   restrictionIds: z.array(z.string().uuid()).max(100).default([]),
   deviceId: z.string().uuid(),
+}).superRefine((value, ctx) => {
+  if (!value.goalId && !value.activity) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: 'Select an activity or goal before starting a session.',
+      path: ['activity'],
+    });
+  }
 });
 export type PrepareSessionRequest = z.infer<typeof prepareSessionRequestSchema>;
 
 export const sessionSchema = z.object({
   id: z.string().uuid(),
-  goalId: z.string().uuid(),
+  goalId: z.string().uuid().nullable(),
   goalTitle: z.string(),
+  activityType: z.enum(ACTIVITY_TYPES).nullable().optional(),
+  activityTitle: z.string().nullable().optional(),
+  activityDescription: z.string().nullable().optional(),
   deviceId: z.string().uuid().nullable(),
   status: z.enum(SESSION_STATUSES),
   strictness: z.enum(STRICTNESS_LEVELS),
@@ -48,6 +81,9 @@ export const prepareSessionResponseSchema = z.object({
   preview: z.object({
     goalTitle: z.string(),
     goalDescription: z.string(),
+    activityType: z.enum(ACTIVITY_TYPES).optional(),
+    activityTitle: z.string().optional(),
+    activityDescription: z.string().optional(),
     durationMinutes: z.number().int(),
     startAt: z.string(),
     expectedEndAt: z.string(),
@@ -91,6 +127,7 @@ export const emergencyExitRequestSchema = z.object({
 export type EmergencyExitRequest = z.infer<typeof emergencyExitRequestSchema>;
 
 export const emergencyReleasePayloadSchema = z.object({
+  kind: z.literal('emergency_release').default('emergency_release'),
   releaseId: z.string().uuid(),
   sessionId: z.string().uuid(),
   userId: z.string().uuid(),

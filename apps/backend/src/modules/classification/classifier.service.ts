@@ -81,9 +81,9 @@ export class ClassifierService {
       return this.uncertain(pageIdentity, startedAt, 'classifier_kill_switch');
     }
 
-    // Tier 2: goal-scoped cache. A decision cached for "Learn Python" is never
-    // reused for "Complete coursework".
-    const cached = await this.repo.getCache(policy.goal.id, pageIdentity, new Date());
+    // Tier 2: goal-scoped cache. Activity sessions skip shared DB cache to avoid cross-session reuse.
+    const cacheGoalId = !policy.activity && policy.goal.id !== policy.sessionId ? policy.goal.id : null;
+    const cached = cacheGoalId ? await this.repo.getCache(cacheGoalId, pageIdentity, new Date()) : undefined;
     if (cached) {
       return {
         decision: cached.decision === 'block' ? 'block' : 'allow',
@@ -133,9 +133,14 @@ export class ClassifierService {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.config.CLASSIFIER_TIMEOUT_MS);
     try {
+      const contextTitle = policy.activity?.title ?? policy.goal.title;
+      const contextDescription = policy.activity?.description ?? policy.goal.description;
       const result = await this.provider.classify(
         {
-          goal: { title: policy.goal.title, description: policy.goal.description },
+          goal: {
+            title: contextTitle,
+            description: contextDescription,
+          },
           page: {
             host,
             path: sanitizePath(input.signal.url),
@@ -170,22 +175,24 @@ export class ClassifierService {
         : 'uncertain';
 
       const expiresAt = new Date(Date.now() + this.config.CLASSIFICATION_CACHE_TTL_DAYS * 24 * 60 * 60 * 1000);
-      await this.repo.putCache({
-        goalId: policy.goal.id,
-        cacheKey: pageIdentity,
-        decision: output.decision,
-        category: output.category,
-        confidence: output.confidence,
-        reason: output.reason,
-        modelVersion: output.modelVersion,
-        source: this.provider.name,
-        expiresAt,
-      });
+      if (cacheGoalId) {
+        await this.repo.putCache({
+          goalId: cacheGoalId,
+          cacheKey: pageIdentity,
+          decision: output.decision,
+          category: output.category,
+          confidence: output.confidence,
+          reason: output.reason,
+          modelVersion: output.modelVersion,
+          source: this.provider.name,
+          expiresAt,
+        });
+      }
 
       await this.repo.insertResult({
         sessionId: session.id,
         userId,
-        goalId: policy.goal.id,
+        goalId: policy.activity ? null : policy.goal.id,
         pageIdentity,
         url: input.signal.url,
         decision: output.decision,

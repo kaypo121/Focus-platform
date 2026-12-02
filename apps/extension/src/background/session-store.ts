@@ -81,9 +81,11 @@ export async function commitSignedPolicy(input: {
   };
   await saveActiveSession(active);
   // Store the installed count on the session for honest status reporting.
+  const hasManualRules = policy.manualRules.length > 0;
+  const degraded = hasManualRules && rulesInstalled === 0;
   await setItem(STORAGE_KEYS.enforcementStatus, {
-    status: rulesInstalled > 0 ? 'ok' : 'degraded',
-    reason: rulesInstalled > 0 ? undefined : 'rules_missing',
+    status: degraded ? 'degraded' : 'ok',
+    reason: degraded ? 'rules_missing' : undefined,
     rulesInstalled,
     policyVerified: true,
     permissionsOk: true,

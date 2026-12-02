@@ -1,6 +1,7 @@
 import type { ApiErrorBody } from '@focusguard/contracts';
 
 export const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL ?? 'http://localhost:4000';
+export const API_PREFIX = '/api/v1';
 
 export class ApiError extends Error {
   constructor(
@@ -59,7 +60,10 @@ type RequestOptions = {
 };
 
 async function buildUrl(path: string, query?: RequestOptions['query']): Promise<string> {
-  const url = new URL(`${BACKEND_URL.replace(/\/$/, '')}${path}`);
+  const base = BACKEND_URL.replace(/\/$/, '');
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const prefixedPath = normalizedPath.startsWith(API_PREFIX) ? normalizedPath : `${API_PREFIX}${normalizedPath}`;
+  const url = new URL(`${base}${prefixedPath}`);
   if (query) for (const [k, v] of Object.entries(query)) if (v !== undefined) url.searchParams.set(k, String(v));
   return url.toString();
 }

@@ -14,6 +14,7 @@ export type BuildPolicyInput = {
   userId: string;
   deviceId: string;
   goal: { id: string; title: string; description: string };
+  activity?: { type: string; title: string; description: string };
   startAt: Date;
   endAt: Date;
   strictness: 'normal' | 'strict';
@@ -44,6 +45,15 @@ export class PolicyBuilderService {
         title: input.goal.title.slice(0, 120),
         description: input.goal.description.slice(0, 2000),
       },
+      ...(input.activity
+        ? {
+            activity: {
+              type: input.activity.type,
+              title: input.activity.title.slice(0, 120),
+              description: input.activity.description.slice(0, 2000),
+            },
+          }
+        : {}),
       startAt: input.startAt.toISOString(),
       endAt: input.endAt.toISOString(),
       strictness: input.strictness,

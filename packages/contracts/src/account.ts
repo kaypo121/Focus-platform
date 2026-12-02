@@ -18,6 +18,7 @@ export const accountExportResponseSchema = z.object({
   classificationResults: z.array(z.record(z.unknown())),
   feedback: z.array(z.record(z.unknown())),
   summaries: z.array(z.record(z.unknown())),
+  emergencyReleases: z.array(z.record(z.unknown())),
   auditLogs: z.array(z.record(z.unknown())),
   retention: z.object({
     activityEventsDays: z.number().int(),

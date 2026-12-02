@@ -89,6 +89,14 @@ export const classificationSettingsSchema = z
  * It is versioned, never mutated in place, and every field is validated on
  * both sides of the wire.
  */
+export const policyActivitySchema = z
+  .object({
+    type: z.string().min(1).max(40),
+    title: z.string().min(1).max(120),
+    description: z.string().max(2000).default(''),
+  })
+  .strict();
+
 export const sessionPolicySchema = z
   .object({
     schemaVersion: z.literal(POLICY_SCHEMA_VERSION),
@@ -103,6 +111,7 @@ export const sessionPolicySchema = z
         description: z.string().max(2000),
       })
       .strict(),
+    activity: policyActivitySchema.optional(),
     startAt: isoDateTime,
     endAt: isoDateTime,
     strictness: z.enum(['normal', 'strict']),

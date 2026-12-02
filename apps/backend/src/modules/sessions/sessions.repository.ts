@@ -13,8 +13,11 @@ import type { SessionStatus } from '@focusguard/contracts';
 
 export type CreateSessionInput = {
   userId: string;
-  goalId: string;
+  goalId?: string | null;
   goalTitle: string;
+  activityType?: string | null;
+  activityTitle?: string | null;
+  activityDescription?: string | null;
   deviceId: string;
   strictness: 'normal' | 'strict';
   durationMinutes: number;

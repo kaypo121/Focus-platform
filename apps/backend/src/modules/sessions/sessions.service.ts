@@ -50,16 +50,34 @@ export class SessionsService {
     const active = await this.repo.findActive(userId);
     if (active) throw new AppError('CONFLICT', 'A focus session is already active.', 409);
 
-    const goal = await this.goals.assertOwned(userId, input.goalId);
     await this.devices.assertOwned(userId, input.deviceId);
     const rules = await this.restrictions.resolveForSession(userId, input.restrictionIds);
+
+    const goal = input.goalId ? await this.goals.assertOwned(userId, input.goalId) : null;
+    const activity = input.activity
+      ? {
+          type: input.activity.type,
+          title: input.activity.title.trim(),
+          description: (input.activity.description ?? '').trim(),
+        }
+      : null;
+    if (!goal && !activity) {
+      throw new AppError('VALIDATION_ERROR', 'Select an activity or goal before starting a session.', 400);
+    }
+
+    const contextTitle = activity?.title ?? goal!.title;
+    const contextDescription =
+      activity?.description || goal?.description || `Stay focused on ${contextTitle}.`;
 
     const now = new Date();
     const expectedEnd = new Date(now.getTime() + input.durationMinutes * 60_000);
     const session = await this.repo.create({
       userId,
-      goalId: goal.id,
-      goalTitle: goal.title,
+      goalId: goal?.id ?? null,
+      goalTitle: contextTitle,
+      activityType: activity?.type ?? null,
+      activityTitle: activity?.title ?? null,
+      activityDescription: activity?.description ?? null,
       deviceId: input.deviceId,
       strictness: input.strictness,
       durationMinutes: input.durationMinutes,
@@ -71,13 +89,16 @@ export class SessionsService {
       strictness: input.strictness,
       durationMinutes: input.durationMinutes,
       restrictions: rules.length,
+      activityType: activity?.type ?? null,
+      hasGoal: Boolean(goal),
     });
 
     return {
       session: toSession(session),
       preview: {
-        goalTitle: goal.title,
-        goalDescription: goal.description,
+        goalTitle: contextTitle,
+        goalDescription: contextDescription,
+        ...(activity ? { activityType: activity.type, activityTitle: activity.title, activityDescription: activity.description } : {}),
         durationMinutes: input.durationMinutes,
         startAt: now.toISOString(),
         expectedEndAt: expectedEnd.toISOString(),
@@ -117,9 +138,15 @@ export class SessionsService {
     if (Date.now() - session.createdAt.getTime() > PREPARE_TTL_MS) {
       throw new AppError('SESSION_EXPIRED', 'This prepared session expired. Prepare a new session.', 409);
     }
-    if (!session.goalId) throw AppError.sessionState('The goal for this session no longer exists.');
 
-    const goal = await this.goals.assertOwned(userId, session.goalId);
+    const goal = session.goalId ? await this.goals.assertOwned(userId, session.goalId) : null;
+    const activityTitle = session.activityTitle ?? session.goalTitle;
+    const activityDescription = session.activityDescription ?? goal?.description ?? '';
+    const activity = session.activityType
+      ? { type: session.activityType, title: activityTitle, description: activityDescription }
+      : undefined;
+    if (!goal && !activity) throw AppError.sessionState('Session has no activity or goal context.');
+
     const restrictionIds = (session.restrictionIds as string[]) ?? [];
     const rules = await this.restrictions.resolveForSession(userId, restrictionIds);
 
@@ -129,7 +156,12 @@ export class SessionsService {
       sessionId: session.id,
       userId,
       deviceId: session.deviceId!,
-      goal,
+      goal: {
+        id: goal?.id ?? session.id,
+        title: activityTitle,
+        description: activityDescription || goal?.description || `Stay focused on ${activityTitle}.`,
+      },
+      ...(activity ? { activity } : {}),
       startAt: now,
       endAt: end,
       strictness: session.strictness as 'normal' | 'strict',
@@ -485,8 +517,11 @@ function strictWarnings(strictness: 'normal' | 'strict'): string[] {
 export function toSession(row: FocusSessionRow): FocusSession {
   return {
     id: row.id,
-    goalId: row.goalId ?? '',
+    goalId: row.goalId ?? null,
     goalTitle: row.goalTitle,
+    activityType: (row.activityType as FocusSession['activityType']) ?? null,
+    activityTitle: row.activityTitle ?? null,
+    activityDescription: row.activityDescription ?? null,
     deviceId: row.deviceId,
     status: row.status as FocusSession['status'],
     strictness: row.strictness as FocusSession['strictness'],

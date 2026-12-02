@@ -1,5 +1,7 @@
 import type { ApiErrorBody } from '@focusguard/contracts';
 import { CONFIG } from './config';
+
+const API_PREFIX = '/api/v1';
 import { getItem, setItem } from './storage';
 import { STORAGE_KEYS } from './storage-keys';
 import type { AuthState } from './types';
@@ -44,7 +46,9 @@ export async function clearAuth(): Promise<void> {
 
 function buildUrl(path: string, query?: RequestOptions['query']): string {
   const base = CONFIG.apiBaseUrl.replace(/\/$/, '');
-  const url = new URL(`${base}${path}`);
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const prefixedPath = normalizedPath.startsWith(API_PREFIX) ? normalizedPath : `${API_PREFIX}${normalizedPath}`;
+  const url = new URL(`${base}${prefixedPath}`);
   if (query) {
     for (const [key, value] of Object.entries(query)) {
       if (value !== undefined) url.searchParams.set(key, String(value));
