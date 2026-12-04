@@ -83,7 +83,7 @@ export class StudyAiService {
         if (parsed.success) {
           const value: StudyUnderstanding = {
             ...parsed.data,
-            modelVersion: this.config.CLASSIFIER_MODEL,
+            modelVersion: this.activeModel(),
             source: 'llm',
           };
           // Validate again with the modelVersion/source now attached.
@@ -120,7 +120,7 @@ export class StudyAiService {
         if (parsed.success) {
           const value: StudyStrategy = {
             ...parsed.data,
-            modelVersion: this.config.CLASSIFIER_MODEL,
+            modelVersion: this.activeModel(),
             source: 'llm',
           };
           studyStrategySchema.parse(value);
@@ -146,6 +146,13 @@ export class StudyAiService {
     if (this.config.CLASSIFIER_KILL_SWITCH) return false;
     if (provider === 'openai' && !this.config.CLASSIFIER_API_KEY) return false;
     return true;
+  }
+
+  /** The model actually answering requests, so provenance reflects reality. */
+  private activeModel(): string {
+    return this.config.CLASSIFIER_PROVIDER === 'ollama'
+      ? this.config.OLLAMA_MODEL
+      : this.config.CLASSIFIER_MODEL;
   }
 
   /** Calls the configured chat provider and returns parsed JSON (unvalidated). */
