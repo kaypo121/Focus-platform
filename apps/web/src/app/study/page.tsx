@@ -1,0 +1,641 @@
+'use client';
+
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useRouter } from 'next/navigation';
+import Link from 'next/link';
+import type {
+  CompletionMode,
+  Device,
+  GoalPriority,
+  PrepareStudySessionRequest,
+  PrepareStudySessionResponse,
+  RecommendedRestriction,
+  Restriction,
+  SessionRestriction,
+  StartSessionResponse,
+  StudyObjective,
+  StudyObjectiveList,
+  StudyStrategy,
+  StudyStrategyResponse,
+  StudyUnderstanding,
+  StudyUnderstandingRequest,
+  StudyUnderstandingResponse,
+} from '@focusguard/contracts';
+import {
+  CATEGORY_LABELS,
+  COMPLETION_MODE_DESCRIPTIONS,
+  COMPLETION_MODE_LABELS,
+  COMPLETION_MODES,
+  GOAL_PRIORITIES,
+  MAX_DURATION_MINUTES,
+  MIN_DURATION_MINUTES,
+} from '@focusguard/contracts';
+import { apiRequest, ApiError } from '@/lib/api';
+import { useRequireAuth, AuthLoading } from '@/lib/require-auth';
+
+const PRESET_DURATIONS = [30, 60, 120, 180, 240];
+
+type Step = 1 | 2 | 3 | 4;
+
+/**
+ * Study Focus Mode.
+ *
+ * The user describes what they are studying in natural language; the AI (or a
+ * deterministic fallback when no model is configured) returns a structured
+ * understanding and a strategy. The user reviews and edits the recommended
+ * restrictions, adds their own, then prepares and commits a strict session
+ * through the ordinary session pipeline.
+ */
+export default function StudyPage() {
+  const authed = useRequireAuth();
+  const router = useRouter();
+
+  const [objectives, setObjectives] = useState<StudyObjective[]>([]);
+  const [restrictions, setRestrictions] = useState<Restriction[]>([]);
+  const [devices, setDevices] = useState<Device[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  const [step, setStep] = useState<Step>(1);
+
+  // Step 1 — describe the objective.
+  const [naturalLanguage, setNaturalLanguage] = useState('');
+  const [subject, setSubject] = useState('');
+  const [topic, setTopic] = useState('');
+  const [deadline, setDeadline] = useState('');
+  const [priority, setPriority] = useState<GoalPriority | ''>('');
+  const [availableMinutesPerDay, setAvailableMinutesPerDay] = useState(120);
+  const [objectiveId, setObjectiveId] = useState('');
+
+  const [understanding, setUnderstanding] = useState<StudyUnderstanding | null>(null);
+  const [understandingWarnings, setUnderstandingWarnings] = useState<string[]>([]);
+  const [understandingDegraded, setUnderstandingDegraded] = useState(false);
+
+  // Step 2 — strategy.
+  const [strategy, setStrategy] = useState<StudyStrategy | null>(null);
+  const [strategyWarnings, setStrategyWarnings] = useState<string[]>([]);
+  const [strategyDegraded, setStrategyDegraded] = useState(false);
+
+  // Step 3 — configuration.
+  const [durationMinutes, setDurationMinutes] = useState(60);
+  const [customDuration, setCustomDuration] = useState('60');
+  const [completionMode, setCompletionMode] = useState<CompletionMode>('fixed_duration');
+  const [maxDurationMinutes, setMaxDurationMinutes] = useState(60);
+  const [strictness, setStrictness] = useState<'normal' | 'strict'>('strict');
+  const [saveObjective, setSaveObjective] = useState(true);
+  const [selectedRuleIds, setSelectedRuleIds] = useState<string[]>([]);
+  const [aiRestrictions, setAiRestrictions] = useState<RecommendedRestriction[]>([]);
+  const [extraDomain, setExtraDomain] = useState('');
+  const [extraDomains, setExtraDomains] = useState<string[]>([]);
+
+  const [preview, setPreview] = useState<PrepareStudySessionResponse | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const [o, r, d] = await Promise.all([
+        apiRequest<StudyObjectiveList>('/study/objectives'),
+        apiRequest<{ restrictions: Restriction[] }>('/restrictions'),
+        apiRequest<{ devices: Device[] }>('/devices'),
+      ]);
+      setObjectives(o.objectives);
+      setRestrictions(r.restrictions);
+      setDevices(d.devices);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { if (authed) void load(); }, [authed, load]);
+
+  const extension = useMemo(
+    () => devices.find((d) => d.type === 'chrome_extension' || d.type === 'edge_extension') ?? null,
+    [devices],
+  );
+
+  const durationValid =
+    Number.isInteger(durationMinutes) &&
+    durationMinutes >= MIN_DURATION_MINUTES &&
+    durationMinutes <= MAX_DURATION_MINUTES;
+  const maxDurationValid =
+    completionMode === 'fixed_duration' ||
+    (Number.isInteger(maxDurationMinutes) &&
+      maxDurationMinutes >= durationMinutes &&
+      maxDurationMinutes <= MAX_DURATION_MINUTES);
+
+  if (!authed) return <AuthLoading />;
+
+  function setDuration(value: number) { setDurationMinutes(value); setCustomDuration(String(value)); if (value > maxDurationMinutes) setMaxDurationMinutes(value); }
+  function onCustomDuration(value: string) {
+    setCustomDuration(value);
+    const parsed = Number(value);
+    if (Number.isInteger(parsed)) { setDurationMinutes(parsed); if (parsed > maxDurationMinutes) setMaxDurationMinutes(parsed); }
+  }
+
+  function applyObjective(objective: StudyObjective): void {
+    setObjectiveId(objective.id);
+    setSubject(objective.subject);
+    setTopic(objective.topic);
+    setNaturalLanguage(objective.sourceText || objective.description);
+    setDeadline(objective.deadlineAt ? objective.deadlineAt.slice(0, 16) : '');
+    setPriority(objective.priority);
+    setUnderstanding({
+      subject: objective.subject,
+      topic: objective.topic,
+      learningObjectives: objective.learningObjectives.length > 0 ? objective.learningObjectives : [objective.title],
+      deadlineAt: objective.deadlineAt,
+      priority: objective.priority,
+      expectedOutcomes: objective.expectedOutcomes,
+      relevantCategories: objective.relevantCategories,
+      recommendedRestrictions: objective.recommendedRestrictions,
+      potentialDistractions: [],
+      modelVersion: 'stored-objective',
+      source: 'heuristic',
+    });
+    setAiRestrictions(objective.recommendedRestrictions);
+    setUnderstandingWarnings(['Loaded from a saved objective.']);
+    setUnderstandingDegraded(false);
+    setStep(3);
+  }
+
+  async function understand(): Promise<void> {
+    if (naturalLanguage.trim().length < 10) { setError('Describe what you want to study (at least 10 characters).'); return; }
+    setBusy(true);
+    setError('');
+    try {
+      const body: StudyUnderstandingRequest = {
+        naturalLanguage: naturalLanguage.trim(),
+        ...(subject.trim() ? { subject: subject.trim() } : {}),
+        ...(topic.trim() ? { topic: topic.trim() } : {}),
+        ...(deadline ? { deadlineAt: new Date(deadline).toISOString() } : {}),
+        ...(priority ? { priority } : {}),
+        availableMinutesPerDay,
+      };
+      const response = await apiRequest<StudyUnderstandingResponse>('/study/understanding', { method: 'POST', body });
+      setObjectiveId('');
+      setUnderstanding(response.understanding);
+      setUnderstandingWarnings(response.warnings);
+      setUnderstandingDegraded(response.degraded);
+      setAiRestrictions(response.understanding.recommendedRestrictions);
+      setStrategy(null);
+      setStep(2);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not understand the study objective.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function generateStrategy(): Promise<void> {
+    if (!understanding) return;
+    setBusy(true);
+    setError('');
+    try {
+      const response = await apiRequest<StudyStrategyResponse>('/study/strategy', {
+        method: 'POST',
+        body: { understanding, availableMinutesPerDay },
+      });
+      setStrategy(response.strategy);
+      setStrategyWarnings(response.warnings);
+      setStrategyDegraded(response.degraded);
+      setDuration(response.strategy.focusSessionMinutes);
+      setMaxDurationMinutes(Math.max(response.strategy.focusSessionMinutes, durationMinutes));
+      if (response.strategy.recommendedRestrictions.length > 0) setAiRestrictions(response.strategy.recommendedRestrictions);
+      setStep(3);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not generate a study strategy.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function toggleRule(id: string): void {
+    setSelectedRuleIds((current) => (current.includes(id) ? current.filter((x) => x !== id) : [...current, id]));
+  }
+  function toggleAiRestriction(restriction: RecommendedRestriction): void {
+    setAiRestrictions((current) => {
+      const exists = current.some((r) => r.kind === restriction.kind && r.value === restriction.value);
+      return exists
+        ? current.filter((r) => !(r.kind === restriction.kind && r.value === restriction.value))
+        : [...current, restriction];
+    });
+  }
+  function addExtraDomain(): void {
+    const value = extraDomain.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+    if (value.length < 3 || !value.includes('.')) { setError('Enter a valid domain, e.g. example.com'); return; }
+    if (!extraDomains.includes(value)) setExtraDomains((current) => [...current, value]);
+    setExtraDomain('');
+    setError('');
+  }
+
+  const recommendedPool = useMemo(() => {
+    const pool = new Map<string, RecommendedRestriction>();
+    for (const r of understanding?.recommendedRestrictions ?? []) pool.set(`${r.kind}:${r.value}`, r);
+    for (const r of strategy?.recommendedRestrictions ?? []) pool.set(`${r.kind}:${r.value}`, r);
+    return [...pool.values()];
+  }, [understanding, strategy]);
+
+  function buildExtraRestrictions(): SessionRestriction[] {
+    const chosen = aiRestrictions.filter((r) =>
+      recommendedPool.some((p) => p.kind === r.kind && p.value === r.value),
+    );
+    return [
+      ...chosen.map((r) => ({ kind: r.kind, value: r.value, label: r.label, source: 'ai_recommended' as const })),
+      ...extraDomains.map((d) => ({ kind: 'domain' as const, value: d, label: d, source: 'manual' as const })),
+    ];
+  }
+
+  async function prepare(): Promise<void> {
+    if (!extension) { setError('Register the FocusGuard extension before starting a session.'); return; }
+    if (!objectiveId && !understanding) { setError('Understand your objective first.'); return; }
+    if (!durationValid) { setError(`Enter a duration between ${MIN_DURATION_MINUTES} and ${MAX_DURATION_MINUTES} minutes.`); return; }
+    if (!maxDurationValid) { setError('The maximum duration must be at least the session duration.'); return; }
+    setBusy(true);
+    setError('');
+    try {
+      const body: PrepareStudySessionRequest = {
+        ...(objectiveId ? { objectiveId } : { understanding: understanding! }),
+        ...(strategy ? { strategy } : {}),
+        saveObjective: objectiveId ? false : saveObjective,
+        durationMinutes,
+        completionMode,
+        ...(completionMode !== 'fixed_duration' ? { maxDurationMinutes } : {}),
+        strictness,
+        restrictionIds: selectedRuleIds,
+        extraRestrictions: buildExtraRestrictions(),
+        deviceId: extension.id,
+      };
+      const response = await apiRequest<PrepareStudySessionResponse>('/study/sessions/prepare', {
+        method: 'POST', body, idempotencyKey: crypto.randomUUID(),
+      });
+      setPreview(response);
+      setStep(4);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not prepare the study session.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function commit(): Promise<void> {
+    if (!preview) return;
+    setBusy(true);
+    setError('');
+    try {
+      await apiRequest<StartSessionResponse>(`/sessions/${preview.session.id}/start`, {
+        method: 'POST', idempotencyKey: crypto.randomUUID(),
+      });
+      router.push(`/sessions/${preview.session.id}`);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not start the study session.');
+      setBusy(false);
+    }
+  }
+
+  if (loading) return <div className="empty"><span className="spinner" aria-label="Loading" /></div>;
+
+  if (!extension) {
+    return (
+      <div className="stack">
+        <h1>Study Focus Mode</h1>
+        <div className="card empty">
+          <p>No browser extension is registered yet.</p>
+          <p className="hint">Install the extension and sign in once, then return here.</p>
+          <Link href="/settings" className="button sm mt">View devices in settings</Link>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="stack">
+      <div className="row between">
+        <div>
+          <h1>Study Focus Mode</h1>
+          <p className="muted">Describe what you are studying. The AI shapes a plan and restrictions; you stay in control.</p>
+        </div>
+        <span className="pill">{`Step ${step} of 4`}</span>
+      </div>
+
+      {error && <p className="error-text">{error}</p>}
+
+      <div className="card">
+        {step === 1 && (
+          <div className="stack">
+            <h2>What are you studying?</h2>
+            <p className="hint">Write it in your own words. Example: “I need to study Database Management. I want to understand database normalization, learn 1NF, 2NF and 3NF, and practise SQL. My examination is in two days.”</p>
+            {objectives.length > 0 && (
+              <div className="field">
+                <label htmlFor="savedObjective">Resume a saved objective (optional)</label>
+                <select id="savedObjective" value={objectiveId} onChange={(e) => {
+                  const found = objectives.find((o) => o.id === e.target.value);
+                  if (found) applyObjective(found); else setObjectiveId('');
+                }}>
+                  <option value="">New study objective</option>
+                  {objectives.map((o) => <option key={o.id} value={o.id}>{o.subject}: {o.topic}</option>)}
+                </select>
+              </div>
+            )}
+            <div className="field">
+              <label htmlFor="naturalLanguage">Study objective</label>
+              <textarea id="naturalLanguage" value={naturalLanguage} onChange={(e) => setNaturalLanguage(e.target.value)} rows={5} maxLength={4000} placeholder="Describe your subject, what you want to learn, and any deadline." />
+            </div>
+            <div className="grid grid-2">
+              <div className="field">
+                <label htmlFor="subject">Subject (optional)</label>
+                <input id="subject" value={subject} onChange={(e) => setSubject(e.target.value)} maxLength={120} placeholder="e.g. Database Management" />
+              </div>
+              <div className="field">
+                <label htmlFor="topic">Topic (optional)</label>
+                <input id="topic" value={topic} onChange={(e) => setTopic(e.target.value)} maxLength={160} placeholder="e.g. Normalization" />
+              </div>
+              <div className="field">
+                <label htmlFor="deadline">Deadline (optional)</label>
+                <input id="deadline" type="datetime-local" value={deadline} onChange={(e) => setDeadline(e.target.value)} />
+              </div>
+              <div className="field">
+                <label htmlFor="priority">Priority (optional)</label>
+                <select id="priority" value={priority} onChange={(e) => setPriority(e.target.value as GoalPriority | '')}>
+                  <option value="">Let the AI decide</option>
+                  {GOAL_PRIORITIES.map((p) => <option key={p} value={p}>{p}</option>)}
+                </select>
+              </div>
+            </div>
+            <div className="field">
+              <label htmlFor="availableMinutes">Study minutes available per day</label>
+              <input id="availableMinutes" type="number" min={15} max={1440} value={availableMinutesPerDay} onChange={(e) => setAvailableMinutesPerDay(Number(e.target.value))} />
+            </div>
+            <div className="row">
+              <button className="button primary" type="button" onClick={() => void understand()} disabled={busy || naturalLanguage.trim().length < 10}>
+                {busy ? 'Understanding...' : 'Understand my objective'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {step === 2 && understanding && (
+          <div className="stack">
+            <div className="row between">
+              <h2>Study understanding</h2>
+              <span className={`pill ${understandingDegraded ? 'warn' : 'ok'}`}>{understanding.source === 'llm' ? 'AI model' : 'Deterministic'}</span>
+            </div>
+            {understandingDegraded && (
+              <div className="card">
+                <strong>Heuristic result</strong>
+                <p className="hint small">No AI provider produced this analysis; it is topic-based and may be less specific.</p>
+              </div>
+            )}
+            <div className="grid grid-2">
+              <div>
+                <p className="label faint small">Subject</p>
+                <strong>{understanding.subject}</strong>
+              </div>
+              <div>
+                <p className="label faint small">Topic</p>
+                <strong>{understanding.topic}</strong>
+              </div>
+              <div>
+                <p className="label faint small">Priority</p>
+                <p className="small">{understanding.priority}</p>
+              </div>
+              <div>
+                <p className="label faint small">Deadline</p>
+                <p className="small">{understanding.deadlineAt ? new Date(understanding.deadlineAt).toLocaleString() : 'None set'}</p>
+              </div>
+            </div>
+            <div>
+              <p className="label faint small">Learning objectives</p>
+              <ul className="muted small">{understanding.learningObjectives.map((o) => <li key={o}>{o}</li>)}</ul>
+            </div>
+            {understanding.relevantCategories.length > 0 && (
+              <div>
+                <p className="label faint small">Relevant categories</p>
+                <div className="chips">{understanding.relevantCategories.map((c) => <span key={c} className="pill">{c}</span>)}</div>
+              </div>
+            )}
+            {understanding.recommendedRestrictions.length > 0 && (
+              <div>
+                <p className="label faint small">AI-recommended restrictions (applied to this session only)</p>
+                <div className="chips">
+                  {understanding.recommendedRestrictions.map((r) => (
+                    <span key={`${r.kind}:${r.value}`} className="pill danger" title={r.reason}>{r.label}</span>
+                  ))}
+                </div>
+              </div>
+            )}
+            {understanding.potentialDistractions.length > 0 && (
+              <div>
+                <p className="label faint small">Potential distractions</p>
+                <ul className="muted small">{understanding.potentialDistractions.map((d) => <li key={d}>{d}</li>)}</ul>
+              </div>
+            )}
+            {understandingWarnings.length > 0 && (
+              <div className="card">
+                <strong>Notes</strong>
+                <ul className="muted small">{understandingWarnings.map((w) => <li key={w}>{w}</li>)}</ul>
+              </div>
+            )}
+            <div className="row">
+              <button className="button ghost" type="button" onClick={() => setStep(1)}>Back</button>
+              <button className="button primary" type="button" onClick={() => void generateStrategy()} disabled={busy}>
+                {busy ? 'Planning...' : 'Generate study strategy'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {step === 3 && (
+          <div className="stack">
+            <h2>Review the plan and set restrictions</h2>
+            {strategy && (
+              <div className="card">
+                <div className="row between">
+                  <strong>Study strategy</strong>
+                  <span className={`pill ${strategyDegraded ? 'warn' : 'ok'}`}>{strategy.source === 'llm' ? 'AI model' : 'Deterministic'}</span>
+                </div>
+                <p className="small">{strategy.summary}</p>
+                <p className="hint small">{strategy.focusSessionMinutes} min focus blocks · {strategy.sessionsPerDay}/day · {strategy.suggestedBreakMinutes} min breaks</p>
+                <ul className="muted small">{strategy.activities.map((a) => <li key={a.title}><strong>{a.title}</strong> ({a.estimatedMinutes}m): {a.description}</li>)}</ul>
+                {strategy.resources.length > 0 && (
+                  <div>
+                    <p className="label faint small">Suggested resources</p>
+                    <ul className="muted small">
+                      {strategy.resources.map((r) => (
+                        <li key={r.title}>{r.url ? <a href={r.url} target="_blank" rel="noreferrer">{r.title}</a> : r.title} <span className="faint">· {r.kind}</span></li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
+                {strategyWarnings.length > 0 && (
+                  <ul className="muted small">{strategyWarnings.map((w) => <li key={w}>{w}</li>)}</ul>
+                )}
+                {strategy.warnings.length > 0 && (
+                  <ul className="muted small">{strategy.warnings.map((w) => <li key={w}>{w}</li>)}</ul>
+                )}
+                <p className="hint">The order is a suggestion, not a requirement. A completed timer is not proof of learning.</p>
+              </div>
+            )}
+
+            <div className="field">
+              <label>Focus duration</label>
+              <div className="chips">
+                {PRESET_DURATIONS.map((minutes) => (
+                  <button key={minutes} type="button" className={`chip ${durationMinutes === minutes ? 'selected' : ''}`} aria-pressed={durationMinutes === minutes} onClick={() => setDuration(minutes)}>{minutes} min</button>
+                ))}
+              </div>
+            </div>
+            <div className="grid grid-2">
+              <div className="field">
+                <label htmlFor="customDuration">Custom duration (minutes)</label>
+                <input id="customDuration" type="number" min={MIN_DURATION_MINUTES} max={MAX_DURATION_MINUTES} value={customDuration} onChange={(e) => onCustomDuration(e.target.value)} />
+              </div>
+              <div className="field">
+                <label htmlFor="completionMode">Completion condition</label>
+                <select id="completionMode" value={completionMode} onChange={(e) => setCompletionMode(e.target.value as CompletionMode)}>
+                  {COMPLETION_MODES.map((mode) => <option key={mode} value={mode}>{COMPLETION_MODE_LABELS[mode]}</option>)}
+                </select>
+                <p className="hint small">{COMPLETION_MODE_DESCRIPTIONS[completionMode]}</p>
+              </div>
+            </div>
+            {completionMode !== 'fixed_duration' && (
+              <div className="field">
+                <label htmlFor="maxDuration">Maximum duration (minutes, hard cap)</label>
+                <input id="maxDuration" type="number" min={durationMinutes} max={MAX_DURATION_MINUTES} value={maxDurationMinutes} onChange={(e) => setMaxDurationMinutes(Number(e.target.value))} />
+                <p className="hint small">Restrictions are released no later than this, even if you never report the objective done.</p>
+              </div>
+            )}
+            <div className="field">
+              <label htmlFor="strictness">Mode</label>
+              <select id="strictness" value={strictness} onChange={(e) => setStrictness(e.target.value as 'normal' | 'strict')}>
+                <option value="strict">Strict - cannot pause, shorten, or edit after commit</option>
+                <option value="normal">Normal - manual restrictions still apply</option>
+              </select>
+            </div>
+
+            <div>
+              <p className="label faint small">AI-recommended restrictions for this session</p>
+              {recommendedPool.length === 0 ? (
+                <p className="muted small">None recommended. The classifier will still evaluate activity against your objective.</p>
+              ) : (
+                <div className="chips">
+                  {recommendedPool.map((r) => {
+                    const active = aiRestrictions.some((x) => x.kind === r.kind && x.value === r.value);
+                    return (
+                      <button key={`${r.kind}:${r.value}`} type="button" className={`chip ${active ? 'selected' : ''}`} aria-pressed={active} onClick={() => toggleAiRestriction(r)} title={r.reason}>
+                        {r.label}{active ? ' ✓' : ''}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+              <p className="hint small">These apply only until this session ends and are then removed automatically.</p>
+            </div>
+
+            <div>
+              <p className="label faint small">Your saved restrictions (always take priority)</p>
+              {restrictions.length === 0 ? (
+                <div className="empty">
+                  <p>No saved restrictions.</p>
+                  <Link href="/restrictions" className="button sm mt">Add restrictions</Link>
+                </div>
+              ) : (
+                <div className="chips">
+                  {restrictions.map((restriction) => {
+                    const active = selectedRuleIds.includes(restriction.id);
+                    const label = restriction.kind === 'category'
+                      ? CATEGORY_LABELS[restriction.value as keyof typeof CATEGORY_LABELS] ?? restriction.value
+                      : restriction.value;
+                    return (
+                      <button key={restriction.id} type="button" className={`chip ${active ? 'selected' : ''}`} aria-pressed={active} onClick={() => toggleRule(restriction.id)}>
+                        {label}{active ? ' ✓' : ''}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            <div className="field">
+              <label htmlFor="extraDomain">Add a website to block</label>
+              <div className="row">
+                <input id="extraDomain" value={extraDomain} onChange={(e) => setExtraDomain(e.target.value)} placeholder="e.g. example.com" />
+                <button className="button" type="button" onClick={addExtraDomain}>Add</button>
+              </div>
+              {extraDomains.length > 0 && (
+                <div className="chips mt">
+                  {extraDomains.map((d) => (
+                    <span key={d} className="chip">{d}<span className="remove" role="button" tabIndex={0} onClick={() => setExtraDomains((c) => c.filter((x) => x !== d))} onKeyDown={(e) => { if (e.key === 'Enter') setExtraDomains((c) => c.filter((x) => x !== d)); }}>×</span></span>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {!objectiveId && (
+              <label className="row" style={{ gap: 8 }}>
+                <input type="checkbox" style={{ width: 'auto' }} checked={saveObjective} onChange={(e) => setSaveObjective(e.target.checked)} />
+                <span className="small">Save this as a reusable study objective</span>
+              </label>
+            )}
+
+            <div className="row">
+              <button className="button ghost" type="button" onClick={() => setStep(strategy ? 2 : 1)}>Back</button>
+              <button className="button primary" type="button" onClick={() => void prepare()} disabled={busy || !durationValid || !maxDurationValid}>
+                {busy ? 'Preparing...' : 'Review commitment'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {step === 4 && preview && (
+          <div className="stack">
+            <h2>Review your commitment</h2>
+            <div className="grid grid-2">
+              <div>
+                <p className="label faint small">Objective</p>
+                <strong>{preview.understanding ? `${preview.understanding.subject}: ${preview.understanding.topic}` : preview.session.goalTitle}</strong>
+                {preview.understanding && <ul className="muted small">{preview.understanding.learningObjectives.map((o) => <li key={o}>{o}</li>)}</ul>}
+              </div>
+              <div>
+                <p className="label faint small">Session</p>
+                <p className="small">{preview.session.durationMinutes} minutes · <span className="pill strict">{preview.session.strictness}</span></p>
+                <p className="small">{COMPLETION_MODE_LABELS[preview.session.completionMode]}{preview.session.maxDurationMinutes ? ` · capped at ${preview.session.maxDurationMinutes} min` : ''}</p>
+                <p className="hint">Prepared {new Date(preview.session.createdAt).toLocaleTimeString()}. The server controls the end time.</p>
+              </div>
+            </div>
+            <div>
+              <p className="label faint small">Restrictions ({preview.appliedRestrictions.length})</p>
+              {preview.appliedRestrictions.length === 0 && selectedRuleIds.length === 0 ? (
+                <p className="muted small">None. Activity-aware classification will still apply.</p>
+              ) : (
+                <div className="chips">
+                  {preview.appliedRestrictions.map((r) => <span key={`${r.kind}:${r.value}`} className="pill">{r.label || r.value}</span>)}
+                </div>
+              )}
+              {selectedRuleIds.length > 0 && <p className="hint small">{selectedRuleIds.length} saved restriction(s) also enforced for this session.</p>}
+            </div>
+            <div className="card">
+              <strong>Before you commit</strong>
+              <ul className="muted small">{preview.warnings.map((w) => <li key={w}>{w}</li>)}</ul>
+              <ul className="muted small">
+                <li>Strict sessions cannot be paused, shortened, or edited after commit.</li>
+                <li>Your manual restrictions always take priority — the AI cannot reopen a site you block.</li>
+                <li>Restrictions are released automatically when the session’s completion condition is met.</li>
+              </ul>
+            </div>
+            {error && <p className="error-text">{error}</p>}
+            <div className="row">
+              <button className="button ghost" type="button" onClick={() => setStep(3)} disabled={busy}>Back</button>
+              <button className="button primary" type="button" onClick={() => void commit()} disabled={busy}>{busy ? 'Committing...' : 'Commit and start'}</button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <p className="hint">Enforced by <strong>{extension.name}</strong> · last seen {extension.lastSeenAt ? new Date(extension.lastSeenAt).toLocaleString() : 'never'}</p>
+    </div>
+  );
+}

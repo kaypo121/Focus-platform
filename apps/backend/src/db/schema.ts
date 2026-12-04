@@ -1,4 +1,4 @@
-import {
+﻿import {
   boolean,
   date,
   index,
@@ -67,6 +67,17 @@ export const goals = pgTable('goals', {
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
   title: text('title').notNull(),
   description: text('description').notNull(),
+  expectedOutcome: text('expected_outcome'),
+  deadlineAt: timestamp('deadline_at', { withTimezone: true }),
+  priority: text('priority').notNull().default('medium'),
+  // Study Focus Mode metadata. Nullable/empty for ordinary goals.
+  subject: text('subject'),
+  topic: text('topic'),
+  sourceText: text('source_text'),
+  learningObjectives: jsonb('learning_objectives').notNull().default([]),
+  expectedOutcomes: jsonb('expected_outcomes').notNull().default([]),
+  relevantCategories: jsonb('relevant_categories').notNull().default([]),
+  recommendedRestrictions: jsonb('recommended_restrictions').notNull().default([]),
   ...timestamps,
 }, (table) => ({
   userIdx: index('goals_user_idx').on(table.userId),
@@ -87,10 +98,35 @@ export const restrictionRules = pgTable('restriction_rules', {
   ),
 }));
 
+export const taskPlans = pgTable('task_plans', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  goalId: uuid('goal_id').references(() => goals.id, { onDelete: 'set null' }),
+  title: text('title').notNull(),
+  description: text('description').notNull(),
+  expectedOutcome: text('expected_outcome'),
+  deadlineAt: timestamp('deadline_at', { withTimezone: true }),
+  priority: text('priority').notNull().default('medium'),
+  status: text('status').notNull().default('draft'),
+  summary: text('summary').notNull(),
+  steps: jsonb('steps').notNull().default([]),
+  recommendedSessionMinutes: integer('recommended_session_minutes').notNull().default(50),
+  recommendedSessionsPerDay: integer('recommended_sessions_per_day').notNull().default(2),
+  suggestedBreakMinutes: integer('suggested_break_minutes').notNull().default(10),
+  recommendedCategories: jsonb('recommended_categories').notNull().default([]),
+  warnings: jsonb('warnings').notNull().default([]),
+  aiModelVersion: text('ai_model_version'),
+  ...timestamps,
+}, (table) => ({
+  userIdx: index('task_plans_user_idx').on(table.userId),
+  goalIdx: index('task_plans_goal_idx').on(table.goalId),
+}));
+
 export const focusSessions = pgTable('focus_sessions', {
   id: uuid('id').primaryKey().defaultRandom(),
   userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
   goalId: uuid('goal_id').references(() => goals.id, { onDelete: 'set null' }),
+  taskPlanId: uuid('task_plan_id').references(() => taskPlans.id, { onDelete: 'set null' }),
   goalTitle: text('goal_title').notNull(),
   activityType: text('activity_type'),
   activityTitle: text('activity_title'),
@@ -99,7 +135,13 @@ export const focusSessions = pgTable('focus_sessions', {
   status: text('status').notNull(),
   strictness: text('strictness').notNull(),
   durationMinutes: integer('duration_minutes').notNull(),
+  // Completion conditions (Study Focus Mode). Default preserves prior behaviour.
+  completionMode: text('completion_mode').notNull().default('fixed_duration'),
+  maxDurationMinutes: integer('max_duration_minutes'),
+  taskCompletedAt: timestamp('task_completed_at', { withTimezone: true }),
   restrictionIds: jsonb('restriction_ids').notNull().default([]),
+  /** Session-scoped restriction values (e.g. AI-recommended). Expire with the session. */
+  extraRestrictions: jsonb('extra_restrictions').notNull().default([]),
   startAt: timestamp('start_at', { withTimezone: true }),
   scheduledEndAt: timestamp('scheduled_end_at', { withTimezone: true }),
   actualEndAt: timestamp('actual_end_at', { withTimezone: true }),
@@ -301,3 +343,22 @@ export type RestrictionRule = typeof restrictionRules.$inferSelect;
 export type SessionPolicySnapshot = typeof sessionPolicySnapshots.$inferSelect;
 export type SessionSummaryRow = typeof sessionSummaries.$inferSelect;
 export type ClassificationResultRow = typeof classificationResults.$inferSelect;
+
+
+export const sessionDevices = pgTable('session_devices', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  sessionId: uuid('session_id').notNull().references(() => focusSessions.id, { onDelete: 'cascade' }),
+  deviceId: uuid('device_id').notNull().references(() => devices.id, { onDelete: 'cascade' }),
+  userId: uuid('user_id').notNull().references(() => users.id, { onDelete: 'cascade' }),
+  state: text('state').notNull().default('pending'),
+  policyVersion: integer('policy_version').notNull().default(1),
+  acknowledgedAt: timestamp('acknowledged_at', { withTimezone: true }),
+  enforcementStatus: text('enforcement_status').notNull().default('unknown'),
+  lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
+  ...timestamps,
+}, (table) => ({
+  sessionDeviceUnique: uniqueIndex('session_devices_session_device_unique').on(table.sessionId, table.deviceId),
+  sessionIdx: index('session_devices_session_idx').on(table.sessionId),
+  deviceIdx: index('session_devices_device_idx').on(table.deviceId),
+}));
+

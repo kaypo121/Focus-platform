@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import { CATEGORY_LABELS, domainsForCategory, isRestrictionCategory, normalizeHostname } from '@focusguard/contracts';
 import {
@@ -8,6 +9,8 @@ import {
 } from '@focusguard/policy-schema';
 import { CONFIG, type AppConfig } from '../../config/env';
 import type { RestrictionRule } from '../../db/schema';
+
+export type ExtraRestriction = { kind: 'domain' | 'category'; value: string; label?: string };
 
 export type BuildPolicyInput = {
   sessionId: string;
@@ -20,6 +23,12 @@ export type BuildPolicyInput = {
   strictness: 'normal' | 'strict';
   policyVersion: number;
   restrictions: RestrictionRule[];
+  /**
+   * Session-scoped restrictions (AI-recommended or chosen per session). They
+   * are baked into this signed policy and therefore expire with the session —
+   * they are never written to the account's standing restrictions.
+   */
+  extraRestrictions?: ExtraRestriction[];
 };
 
 /**
@@ -57,7 +66,10 @@ export class PolicyBuilderService {
       startAt: input.startAt.toISOString(),
       endAt: input.endAt.toISOString(),
       strictness: input.strictness,
-      manualRules: input.restrictions.map(toManualRule),
+      manualRules: [
+        ...input.restrictions.map(toManualRule),
+        ...(input.extraRestrictions ?? []).map(toExtraManualRule),
+      ],
       essential: {
         domains: this.essentialDomains(),
         urlPrefixes: ['chrome-extension://'],
@@ -108,5 +120,30 @@ function toManualRule(rule: RestrictionRule): ManualRule {
     value: rule.value,
     domains: [rule.value],
     label: rule.value,
+  };
+}
+
+/**
+ * Session-scoped restrictions have no persisted row id, so a fresh id is
+ * generated per policy. These rules are identical in force to saved manual
+ * rules: the policy engine treats manual blocks as highest priority, so the
+ * AI can never override an explicit block.
+ */
+function toExtraManualRule(rule: ExtraRestriction): ManualRule {
+  if (rule.kind === 'category' && isRestrictionCategory(rule.value)) {
+    return {
+      id: randomUUID(),
+      kind: 'category',
+      value: rule.value,
+      domains: domainsForCategory(rule.value),
+      label: rule.label?.trim() || CATEGORY_LABELS[rule.value],
+    };
+  }
+  return {
+    id: randomUUID(),
+    kind: 'domain',
+    value: rule.value,
+    domains: [rule.value],
+    label: rule.label?.trim() || rule.value,
   };
 }

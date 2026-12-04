@@ -9,6 +9,7 @@ import { FeedbackService } from './feedback.service';
 import { CLASSIFIER_PROVIDER, type ClassifierProvider } from './providers/classifier-provider.interface';
 import { HeuristicClassifierProvider } from './providers/heuristic.provider';
 import { MockClassifierProvider } from './providers/mock.provider';
+import { OllamaClassifierProvider } from './providers/ollama.provider';
 import { OpenAiClassifierProvider } from './providers/openai.provider';
 
 @Module({
@@ -25,6 +26,8 @@ import { OpenAiClassifierProvider } from './providers/openai.provider';
         switch (config.CLASSIFIER_PROVIDER) {
           case 'openai':
             return new OpenAiClassifierProvider(config);
+          case 'ollama':
+            return new OllamaClassifierProvider(config);
           case 'mock':
             return new MockClassifierProvider();
           case 'heuristic':

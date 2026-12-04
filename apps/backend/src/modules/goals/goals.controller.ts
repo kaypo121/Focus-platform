@@ -1,9 +1,11 @@
-import { Body, Controller, Delete, Get, HttpCode, Inject, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
+﻿import { Body, Controller, Delete, Get, HttpCode, Inject, Param, ParseUUIDPipe, Patch, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import {
   createGoalRequestSchema,
+  focusPlanRequestSchema,
   updateGoalRequestSchema,
   type CreateGoalRequest,
+  type FocusPlanRequest,
   type UpdateGoalRequest,
 } from '@focusguard/contracts';
 import { ZodValidationPipe } from '../../common/zod-validation.pipe';
@@ -21,6 +23,16 @@ export class GoalsController {
   @ApiOperation({ summary: 'List goals for the current account' })
   async list(@CurrentUser() user: AuthenticatedUser) {
     return { goals: await this.goals.list(user.id) };
+  }
+
+  @Post('plan')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Generate a deadline-aware focus plan' })
+  plan(
+    @CurrentUser() _user: AuthenticatedUser,
+    @Body(new ZodValidationPipe(focusPlanRequestSchema)) body: FocusPlanRequest,
+  ) {
+    return this.goals.plan(body);
   }
 
   @Get(':id')

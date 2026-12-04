@@ -1,27 +1,55 @@
 {
-  "version": "7",
-  "dialect": "postgresql",
-  "entries": [
-    {
-      "idx": 0,
-      "version": "7",
-      "when": 1795829347756,
-      "tag": "0000_sloppy_bloodscream",
-      "breakpoints": true
-    },
-    {
-      "idx": 1,
-      "version": "7",
-      "when": 1795829370773,
-      "tag": "0001_hardening",
-      "breakpoints": true
-    },
-    {
-      "idx": 2,
-      "version": "7",
-      "when": 1795832000000,
-      "tag": "0002_account_deletion",
-      "breakpoints": true
-    }
-  ]
+    "version":  "7",
+    "dialect":  "postgresql",
+    "entries":  [
+                    {
+                        "idx":  0,
+                        "version":  "7",
+                        "when":  1795829347756,
+                        "tag":  "0000_sloppy_bloodscream",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  1,
+                        "version":  "7",
+                        "when":  1795829370773,
+                        "tag":  "0001_hardening",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  2,
+                        "version":  "7",
+                        "when":  1795832000000,
+                        "tag":  "0002_account_deletion",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  3,
+                        "version":  "7",
+                        "when":  1795840000000,
+                        "tag":  "0003_activity_fields",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  4,
+                        "version":  "7",
+                        "when":  1795845000000,
+                        "tag":  "0004_goal_fields",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  5,
+                        "version":  "7",
+                        "when":  1795848000000,
+                        "tag":  "0005_task_plans_multidevice",
+                        "breakpoints":  true
+                    },
+                    {
+                        "idx":  6,
+                        "version":  "7",
+                        "when":  1795854000000,
+                        "tag":  "0006_study_mode",
+                        "breakpoints":  true
+                    }
+                ]
 }

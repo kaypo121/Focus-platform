@@ -45,9 +45,11 @@ const envSchema = z.object({
 
   EMERGENCY_COOLDOWN_SECONDS: z.coerce.number().int().min(0).max(86_400).default(120),
 
-  CLASSIFIER_PROVIDER: z.enum(['openai', 'heuristic', 'mock']).default('heuristic'),
+  CLASSIFIER_PROVIDER: z.enum(['openai', 'ollama', 'heuristic', 'mock']).default('heuristic'),
   CLASSIFIER_MODEL: z.string().default('heuristic-v1'),
   CLASSIFIER_BASE_URL: z.string().default('https://api.openai.com/v1'),
+  OLLAMA_BASE_URL: z.string().default('http://localhost:11434'),
+  OLLAMA_MODEL: z.string().default('llama3.2'),
   CLASSIFIER_API_KEY: z.string().optional().default(''),
   CLASSIFIER_TIMEOUT_MS: z.coerce.number().int().min(500).max(30_000).default(6000),
   CLASSIFIER_MIN_CONFIDENCE: z.coerce.number().min(0).max(1).default(0.6),

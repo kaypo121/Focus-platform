@@ -1,5 +1,5 @@
 import type { Goal, Restriction } from '@focusguard/contracts';
-import { apiRequest, isAuthenticated } from '../shared/api';
+import { apiRequest } from '../shared/api';
 import type { PopupState, WorkerRequest, WorkerResponse } from '../shared/messages';
 
 /**
@@ -49,12 +49,16 @@ function formatCountdown(totalSeconds: number): string {
   return `${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
 }
 
-function startCountdown(endAt: string | null, initialRemaining: number): void {
+function startCountdown(initialRemaining: number): void {
   if (countdownTimer) window.clearInterval(countdownTimer);
+  // Count down from the server-derived remaining time using a monotonic clock.
+  // Using the raw wall clock here would show a wrong (possibly negative)
+  // countdown whenever the local clock is skewed.
+  const startedAt = performance.now();
   const tick = (): void => {
+    const elapsed = Math.floor((performance.now() - startedAt) / 1000);
+    const remaining = Math.max(0, initialRemaining - elapsed);
     const node = el<HTMLDivElement>('countdown');
-    let remaining = initialRemaining;
-    if (endAt) remaining = Math.max(0, Math.floor((Date.parse(endAt) - Date.now()) / 1000));
     node.textContent = formatCountdown(remaining);
     node.classList.toggle('ending', remaining <= 60);
   };
@@ -135,7 +139,7 @@ async function refresh(): Promise<void> {
     el('activeGoal').textContent = state.goalTitle ?? 'Focus session';
     el('activeMeta').textContent = `${state.strictness === 'strict' ? 'Strict' : 'Normal'} mode · ends ${state.scheduledEndAt ? new Date(state.scheduledEndAt).toLocaleTimeString() : '—'}`;
     renderProtection(state);
-    startCountdown(state.scheduledEndAt, state.remainingSeconds);
+    startCountdown(state.remainingSeconds);
     return;
   }
 
@@ -163,6 +167,23 @@ async function onStart(): Promise<void> {
       strictness,
       restrictionIds: selectedRestrictions.map((r) => r.id),
     });
+    await refresh();
+  } catch (error) {
+    msg.textContent = (error as Error).message;
+    btn.disabled = false;
+  }
+}
+
+async function onSignIn(): Promise<void> {
+  const email = el<HTMLInputElement>('signInEmail').value.trim();
+  const password = el<HTMLInputElement>('signInPassword').value;
+  const msg = el<HTMLParagraphElement>('signInMsg');
+  const btn = el<HTMLButtonElement>('signInBtn');
+  msg.textContent = 'Signing in…';
+  btn.disabled = true;
+  try {
+    await callWorker<{ email: string }>({ type: 'signIn', email, password });
+    el<HTMLFormElement>('signInForm').reset();
     await refresh();
   } catch (error) {
     msg.textContent = (error as Error).message;
@@ -202,6 +223,10 @@ async function onEmergency(): Promise<void> {
 }
 
 function wire(): void {
+  el<HTMLFormElement>('signInForm').addEventListener('submit', (event) => {
+    event.preventDefault();
+    void onSignIn();
+  });
   el<HTMLButtonElement>('startBtn').addEventListener('click', () => void onStart());
   el<HTMLButtonElement>('emergencyBtn').addEventListener('click', () => {
     el('emergencyPanel').hidden = !el('emergencyPanel').hidden;

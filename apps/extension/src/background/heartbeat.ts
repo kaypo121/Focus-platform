@@ -4,7 +4,7 @@ import { isAuthenticated } from '../shared/api';
 import { getItem, setItem } from '../shared/storage';
 import { STORAGE_KEYS } from '../shared/storage-keys';
 import type { EnforcementSnapshot } from '../shared/types';
-import { reconcileWithServer } from '../shared/time';
+import { loadTimeState, reconcileWithServer } from '../shared/time';
 import { pendingEventCount } from './event-queue';
 import { loadActiveSession } from './session-store';
 
@@ -42,9 +42,14 @@ export async function sendHeartbeat(reason?: string): Promise<void> {
   const snapshot = await currentEnforcementSnapshot();
   const pending = await pendingEventCount();
   const localTime = new Date().toISOString();
+  const timeState = await loadTimeState();
 
-  // Reconcile the clock and detect rollback before reporting.
-  const { skewMs } = await reconcileWithServer(localTime);
+  // The backend compares the high-water mark with `localTime` to detect a
+  // backward clock jump, so both must be on the device's local clock timeline.
+  // Take the max so a freshly observed tick is not reported as stale.
+  const highWaterMark = new Date(
+    Math.max(timeState.localHighWaterMarkMs, Date.now()),
+  ).toISOString();
 
   const status: EnforcementStatus = snapshot.status;
   const body = {
@@ -55,7 +60,7 @@ export async function sendHeartbeat(reason?: string): Promise<void> {
     rulesInstalled: snapshot.rulesInstalled,
     permissionsOk: snapshot.permissionsOk,
     localTime,
-    highWaterMark: localTime,
+    highWaterMark,
     pendingEvents: pending,
     ...(reason ? { degradedReason: reason } : {}),
   };
@@ -65,7 +70,9 @@ export async function sendHeartbeat(reason?: string): Promise<void> {
       '/devices/heartbeat',
       { method: 'POST', body },
     );
-    await reconcileWithServer(response.serverTime);
+    // Reconcile only against a real server sample, and use the change in offset
+    // since the previous sync (not the raw offset) to spot a clock jump.
+    const { skewMs } = await reconcileWithServer(response.serverTime);
     await setItem(STORAGE_KEYS.lastHeartbeatAt, new Date().toISOString());
 
     if (response.clockRollbackDetected || Math.abs(skewMs) > 5_000) {
@@ -73,7 +80,7 @@ export async function sendHeartbeat(reason?: string): Promise<void> {
         session?.sessionId ?? null,
         auth.deviceId,
         response.clockRollbackDetected ? 'clock_rollback' : 'clock_skew',
-        skewMs,
+        response.clockRollbackDetected ? response.clockSkewMs : skewMs,
       );
     }
   } catch {

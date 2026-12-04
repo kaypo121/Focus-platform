@@ -1,7 +1,8 @@
-import { evaluateActivity } from '@focusguard/policy-engine';
-import { hostnameFromUrl } from '@focusguard/contracts';
+﻿import { evaluateActivity } from '@focusguard/policy-engine';
+import { hostnameFromUrl, normalizePageIdentity } from '@focusguard/contracts';
+import type { AuthResponse, Device } from '@focusguard/contracts';
 import { CONFIG } from '../shared/config';
-import { isAuthenticated, setAuth, ApiError } from '../shared/api';
+import { apiRequest, clearAuth, isAuthenticated, setAuth, ApiError } from '../shared/api';
 import { getItem, setItem } from '../shared/storage';
 import { STORAGE_KEYS } from '../shared/storage-keys';
 import type { ActiveSession, EnforcementSnapshot, QueuedEvent } from '../shared/types';
@@ -14,7 +15,7 @@ import type {
   WorkerResponse,
 } from '../shared/messages';
 import { isWorkerRequest } from '../shared/messages';
-import { trustedNow } from '../shared/time';
+import { loadTimeState, reconcileWithServer, trustedNow } from '../shared/time';
 import {
   commitSignedPolicy,
   loadActiveSession,
@@ -29,7 +30,7 @@ import { enqueueEvent, flushEvents, pendingEventCount, safeFlushEvents } from '.
 import { classifyPage } from './classifier-client';
 import { sendHeartbeat, currentEnforcementSnapshot, setEnforcementSnapshot } from './heartbeat';
 import { prepareSession, startSession, completeSession, emergencyExit } from './session-api';
-import { storeBlockContext, loadBlockContext } from './block-context';
+import { storeBlockContext, loadBlockContext } from '../shared/block-context';
 
 /**
  * FocusGuard service worker.
@@ -90,7 +91,14 @@ async function recordEvent(event: Omit<QueuedEvent, 'id' | 'occurredAt'> & Parti
 async function scheduleSessionEnd(session: ActiveSession): Promise<void> {
   const endMs = Date.parse(session.scheduledEndAt);
   if (Number.isNaN(endMs)) return;
-  const delay = Math.max(1, endMs - Date.now());
+  // chrome.alarms fires on the machine's wall clock, while the session ends on
+  // the trusted timeline. The remaining trusted interval advances at the same
+  // rate as wall time, so schedule the alarm after that many real milliseconds.
+  // The minute maintenance tick re-checks with trusted time, so a changed clock
+  // cannot silently extend enforcement by more than a minute.
+  const { offsetMs, trustedHighWaterMarkMs } = await loadTimeState();
+  const trustedNowMs = Math.max(trustedHighWaterMarkMs, Date.now() + offsetMs);
+  const delay = Math.max(1, endMs - trustedNowMs);
   await chrome.alarms.create(CONFIG.sessionEndAlarm, { when: Date.now() + delay });
 }
 
@@ -157,17 +165,35 @@ async function updateEnforcementStatus(patch: Partial<EnforcementSnapshot>): Pro
  */
 async function evaluatePageForGoal(session: ActiveSession, signals: PageSignals): Promise<BlockContext | null> {
   const domain = hostnameFromUrl(signals.url) ?? '';
-  const pageIdentity = signals.url;
+  const pageIdentity = normalizePageIdentity(signals.url);
+  const { now } = await trustedNow();
 
   // Fast path: the pure engine can decide without AI for essential/manual rules.
-  const preDecision = evaluateActivity(session.policy, new Date(), { url: signals.url });
+  const preDecision = evaluateActivity(session.policy, now, { url: signals.url });
   if (preDecision.decision === 'block' && preDecision.reasonCode === 'manual_block') {
-    // DNR normally catches this first; handle defensively.
-    return buildBlockContext(session, 'block', 'manual_block', preDecision.detail, domain, pageIdentity, true, false);
+    // DNR normally catches this first; handle defensively. Manual blocks are
+    // never overridable.
+    return buildBlockContext(
+      session,
+      'block',
+      'manual_block',
+      preDecision.detail,
+      domain,
+      pageIdentity,
+      signals.url,
+      true,
+      false,
+    );
   }
   if (preDecision.decision === 'allow' && (preDecision.reasonCode === 'essential' || preDecision.reasonCode === 'session_rule_allow')) {
     return null;
   }
+
+  // A recorded override means the user already vouched for this page during the
+  // current session. Clear it only when the session ends. Manual blocks returned
+  // above and can never reach this check.
+  const overrides = await getItem<Record<string, string>>(STORAGE_KEYS.overrides, {});
+  if (pageIdentity in overrides) return null;
 
   const auth = await isAuthenticated();
   if (!auth) return null;
@@ -192,7 +218,7 @@ async function evaluatePageForGoal(session: ActiveSession, signals: PageSignals)
 
   const classification = result.classification;
   const source = classification.source === 'rule' ? 'cache' : classification.source;
-  const decision = evaluateActivity(session.policy, new Date(), {
+  const decision = evaluateActivity(session.policy, now, {
     url: signals.url,
     classification: {
       decision: classification.decision,
@@ -225,6 +251,7 @@ async function evaluatePageForGoal(session: ActiveSession, signals: PageSignals)
       classification.reason,
       domain,
       result.pageIdentity,
+      signals.url,
       false,
       true,
     );
@@ -240,6 +267,7 @@ function buildBlockContext(
   detail: string | undefined,
   domain: string,
   pageIdentity: string,
+  targetUrl: string,
   manual: boolean,
   aiBlock: boolean,
 ): BlockContext {
@@ -254,13 +282,71 @@ function buildBlockContext(
     aiBlock,
     pageIdentity,
     domain,
-    targetUrl: pageIdentity,
+    // The full, navigable URL. `pageIdentity` is only a scheme-less cache key.
+    targetUrl,
   };
 }
 
 // ---------------------------------------------------------------------------
 // Message handling
 // ---------------------------------------------------------------------------
+
+function detectDeviceType(): 'chrome_extension' | 'edge_extension' {
+  return /Edg\//.test(navigator.userAgent) ? 'edge_extension' : 'chrome_extension';
+}
+
+function detectBrowserVersion(): string | undefined {
+  const match = navigator.userAgent.match(/(?:Edg|Chrome)\/([\d.]+)/);
+  return match?.[1];
+}
+
+/**
+ * Authenticates the extension and registers this browser as a device.
+ *
+ * Runs in the service worker so the request is not blocked by the API's CORS
+ * policy (extension pages send a `chrome-extension://` Origin). The popup only
+ * forwards credentials over the internal message channel.
+ */
+async function handleSignIn(input: { email: string; password: string }): Promise<{ email: string }> {
+  const authResponse = await apiRequest<AuthResponse>('/auth/login', {
+    method: 'POST',
+    anonymous: true,
+    body: { email: input.email, password: input.password },
+  });
+
+  const deviceType = detectDeviceType();
+  const deviceId = crypto.randomUUID();
+  await setAuth({
+    userId: authResponse.user.id,
+    email: authResponse.user.email,
+    displayName: authResponse.user.displayName,
+    accessToken: authResponse.tokens.accessToken,
+    accessTokenExpiresAt: authResponse.tokens.accessTokenExpiresAt,
+    refreshToken: authResponse.tokens.refreshToken,
+    refreshTokenExpiresAt: authResponse.tokens.refreshTokenExpiresAt,
+    deviceId,
+    deviceType,
+  });
+
+  try {
+    const browserVersion = detectBrowserVersion();
+    await apiRequest<Device>('/devices/register', {
+      method: 'POST',
+      body: {
+        deviceId,
+        type: deviceType,
+        name: deviceType === 'edge_extension' ? 'Edge extension' : 'Chrome extension',
+        ...(browserVersion ? { browserVersion } : {}),
+      },
+    });
+  } catch (error) {
+    // Do not leave a half-signed-in state where the device is unknown.
+    await clearAuth();
+    throw error;
+  }
+
+  return { email: authResponse.user.email };
+}
 
 async function buildEnforcementView(): Promise<EnforcementView> {
   let session = await loadActiveSession();
@@ -302,7 +388,10 @@ async function handleStartSession(input: {
   if (existing) throw new ApiError('CONFLICT', 'A focus session is already active.', 409);
 
   const prepared = await prepareSession({ ...input, deviceId: auth.deviceId });
+  // Anchor the trusted clock before verifying/installing the policy.
+  await reconcileWithServer(prepared.serverTime);
   const started = await startSession(prepared.session.id);
+  await reconcileWithServer(started.serverTime);
 
   const committed = await commitSignedPolicy({
     policy: started.policy,
@@ -364,7 +453,7 @@ async function handleEmergencyExit(input: { reasonCategory: string; reason: stri
   // Verify the signed release before unlocking. A forged/unsigned release never unlocks.
   const { verifySignedRelease } = await import('@focusguard/policy-schema');
   const verification = verifySignedRelease(response.release, {
-    now: new Date(),
+    now: (await trustedNow()).now,
     keyring: (await import('../shared/config')).verificationKeyring(),
     sessionId: session.sessionId,
     deviceId: session.deviceId,
@@ -400,11 +489,13 @@ async function handleRecordOverride(input: {
   const auth = await isAuthenticated();
   const session = await loadActiveSession();
   if (!auth || !session) return;
-  // Only AI blocks can be overridden; manual blocks never reach here.
-  const { getItem: get, setItem: set } = await import('../shared/storage');
-  const overrides = await get<Record<string, string>>(STORAGE_KEYS.overrides, {});
-  overrides[input.pageIdentity] = new Date().toISOString();
-  await set(STORAGE_KEYS.overrides, overrides);
+  // Only AI blocks can be overridden; manual blocks never reach here. Store the
+  // grant under the same normalised page identity used when classifying, so it
+  // is found again on reload regardless of query/fragment noise.
+  const key = input.url ? normalizePageIdentity(input.url) : input.pageIdentity;
+  const overrides = await getItem<Record<string, string>>(STORAGE_KEYS.overrides, {});
+  overrides[key] = new Date().toISOString();
+  await setItem(STORAGE_KEYS.overrides, overrides);
   await recordEvent({
     sessionId: session.sessionId,
     deviceId: session.deviceId,
@@ -454,11 +545,23 @@ async function handleGetBlockContext(url: string): Promise<BlockContext | null> 
   if (!session) return null;
   const domain = hostnameFromUrl(url) ?? '';
   // Manual blocks arrive via DNR redirect with reason=manual_block.
-  return buildBlockContext(session, 'block', 'manual_block', 'This site is on your block list.', domain, url, true, false);
+  return buildBlockContext(
+    session,
+    'block',
+    'manual_block',
+    'This site is on your block list.',
+    domain,
+    normalizePageIdentity(url),
+    url,
+    true,
+    false,
+  );
 }
 
 async function dispatch(request: WorkerRequest, sender: chrome.runtime.MessageSender): Promise<unknown> {
   switch (request.type) {
+    case 'signIn':
+      return handleSignIn(request);
     case 'getPopupState': {
       const view = await buildEnforcementView();
       const auth = await isAuthenticated();
@@ -529,8 +632,11 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     await handleSessionEnd();
   } else if (alarm.name === CONFIG.maintenanceAlarm) {
     await restoreEnforcement();
+    // Re-check the trusted end time every minute. This both reschedules the end
+    // alarm after a clock change and completes the session even if the one-shot
+    // alarm was lost or the clock was moved backwards.
     const session = await loadActiveSession();
-    if (session) await scheduleSessionEnd(session);
+    if (session) await handleSessionEnd();
     await sendHeartbeat();
     await safeFlushEvents();
   }

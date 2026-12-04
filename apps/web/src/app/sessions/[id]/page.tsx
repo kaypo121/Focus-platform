@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import type { FocusSession, SessionSummary } from '@focusguard/contracts';
+import { COMPLETION_MODE_LABELS } from '@focusguard/contracts';
 import { apiRequest } from '@/lib/api';
 import { useRequireAuth, AuthLoading } from '@/lib/require-auth';
 import { Countdown } from '@/components/countdown';
@@ -24,6 +25,8 @@ export default function SessionPage() {
   const [summary, setSummary] = useState<SessionSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [taskBusy, setTaskBusy] = useState(false);
+  const [taskMessage, setTaskMessage] = useState('');
 
   const load = useCallback(async () => {
     if (!sessionId) return;
@@ -75,6 +78,25 @@ export default function SessionPage() {
   }
 
   const active = session.status === 'active';
+  const taskMode = session.completionMode === 'task_completion' || session.completionMode === 'combined';
+
+  async function reportTaskDone(): Promise<void> {
+    if (!session?.deviceId) return;
+    setTaskBusy(true);
+    setError('');
+    try {
+      const result = await apiRequest<{ completed: boolean; message: string }>(`/sessions/${sessionId}/task-completion`, {
+        method: 'POST',
+        body: { deviceId: session.deviceId },
+      });
+      setTaskMessage(result.message);
+      if (result.completed) await load();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setTaskBusy(false);
+    }
+  }
 
   return (
     <div className="stack">
@@ -86,6 +108,7 @@ export default function SessionPage() {
             <span className={`pill ${session.status === 'completed' ? 'ok' : session.status === 'unlocked' ? 'warn' : ''}`}>
               {session.status}
             </span>
+            <span className="pill">{COMPLETION_MODE_LABELS[session.completionMode]}</span>
             <span className="muted small">{session.durationMinutes} minutes</span>
           </div>
         </div>
@@ -107,6 +130,19 @@ export default function SessionPage() {
           <p className="hint">
             Enforcement runs in the browser extension. Keep it enabled for protection to continue.
           </p>
+          {taskMode && (
+            <div className="mt">
+              <button className="button primary" type="button" onClick={() => void reportTaskDone()} disabled={taskBusy || !session.deviceId}>
+                {taskBusy ? 'Reporting...' : 'Report objective done'}
+              </button>
+              <p className="hint small">
+                {session.completionMode === 'combined'
+                  ? 'This session ends once at least half the committed time is served AND you report the objective done.'
+                  : 'This session ends as soon as you report the objective done.'}
+              </p>
+              {taskMessage && <p className="success-text">{taskMessage}</p>}
+            </div>
+          )}
         </div>
       ) : (
         <div className="card">

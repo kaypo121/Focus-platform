@@ -1,4 +1,4 @@
-import type { BlockContext, WorkerRequest, WorkerResponse } from '../shared/messages';
+﻿import type { BlockContext, WorkerRequest, WorkerResponse } from '../shared/messages';
 
 /**
  * Block page controller.
@@ -42,7 +42,7 @@ async function loadContext(): Promise<BlockContext | null> {
   const id = params().get('id');
   const reason = params().get('reason') ?? '';
   if (id) {
-    const { loadBlockContext } = await import('../background/block-context');
+    const { loadBlockContext } = await import('../shared/block-context');
     const context = await loadBlockContext(id);
     if (context) return context;
   }

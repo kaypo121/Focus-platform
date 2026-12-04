@@ -82,7 +82,7 @@ body {
 
 label { display: block; margin: 10px 0 4px; color: var(--muted); font-size: 12px; }
 
-select, textarea {
+select, textarea, input {
   width: 100%;
   background: var(--surface-2);
   color: var(--text);

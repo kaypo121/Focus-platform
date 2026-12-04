@@ -1,4 +1,4 @@
-import { z } from 'zod';
+﻿import { z } from 'zod';
 
 export const SESSION_STATUSES = ['configuring', 'ready', 'active', 'completed', 'unlocked'] as const;
 export type SessionStatus = (typeof SESSION_STATUSES)[number];
@@ -8,6 +8,35 @@ export type Strictness = (typeof STRICTNESS_LEVELS)[number];
 
 export const MIN_DURATION_MINUTES = 5;
 export const MAX_DURATION_MINUTES = 480;
+
+/**
+ * Completion conditions for a committed session.
+ * - fixed_duration: ends exactly at the committed end time.
+ * - task_completion: ends when the user reports the task done, force-ended at
+ *   the maximum duration.
+ * - combined: needs half the committed time served AND the task reported done,
+ *   force-ended at the maximum duration.
+ * None of these introduce indefinite restrictions: every mode has a hard cap.
+ */
+export const COMPLETION_MODES = ['fixed_duration', 'task_completion', 'combined'] as const;
+export type CompletionMode = (typeof COMPLETION_MODES)[number];
+
+export const COMPLETION_MODE_LABELS: Record<CompletionMode, string> = {
+  fixed_duration: 'Fixed duration',
+  task_completion: 'Task completion (capped)',
+  combined: 'Time + task completion (capped)',
+};
+
+/** Session-scoped restriction values applied only for the life of a session. */
+export const sessionRestrictionSchema = z
+  .object({
+    kind: z.enum(['domain', 'category']),
+    value: z.string().trim().min(1).max(253),
+    label: z.string().trim().max(120).default(''),
+    source: z.enum(['manual', 'ai_recommended']).default('manual'),
+  })
+  .strict();
+export type SessionRestriction = z.infer<typeof sessionRestrictionSchema>;
 
 export const ACTIVITY_TYPES = [
   'study',
@@ -45,6 +74,10 @@ export const prepareSessionRequestSchema = z.object({
   durationMinutes: z.number().int().min(MIN_DURATION_MINUTES).max(MAX_DURATION_MINUTES),
   strictness: z.enum(STRICTNESS_LEVELS),
   restrictionIds: z.array(z.string().uuid()).max(100).default([]),
+  /** Session-scoped restriction values (e.g. AI-recommended). */
+  extraRestrictions: z.array(sessionRestrictionSchema).max(50).default([]),
+  completionMode: z.enum(COMPLETION_MODES).default('fixed_duration'),
+  maxDurationMinutes: z.number().int().min(MIN_DURATION_MINUTES).max(MAX_DURATION_MINUTES).optional(),
   deviceId: z.string().uuid(),
 }).superRefine((value, ctx) => {
   if (!value.goalId && !value.activity) {
@@ -67,11 +100,16 @@ export const sessionSchema = z.object({
   deviceId: z.string().uuid().nullable(),
   status: z.enum(SESSION_STATUSES),
   strictness: z.enum(STRICTNESS_LEVELS),
+  completionMode: z.enum(COMPLETION_MODES),
+  maxDurationMinutes: z.number().int().nullable(),
   durationMinutes: z.number().int(),
   startAt: z.string().nullable(),
   scheduledEndAt: z.string().nullable(),
   actualEndAt: z.string().nullable(),
-  completedReason: z.enum(['elapsed', 'emergency_release', 'device_reported', 'expired']).nullable(),
+  taskCompletedAt: z.string().nullable(),
+  completedReason: z
+    .enum(['elapsed', 'emergency_release', 'device_reported', 'expired', 'task_completed'])
+    .nullable(),
   createdAt: z.string(),
 });
 export type FocusSession = z.infer<typeof sessionSchema>;
@@ -81,6 +119,7 @@ export const prepareSessionResponseSchema = z.object({
   preview: z.object({
     goalTitle: z.string(),
     goalDescription: z.string(),
+    expectedOutcome: z.string().optional(),
     activityType: z.enum(ACTIVITY_TYPES).optional(),
     activityTitle: z.string().optional(),
     activityDescription: z.string().optional(),
@@ -187,3 +226,4 @@ export function isEarlyEndAllowed(
   if (strictness === 'normal') return true;
   return viaSignedRelease;
 }
+

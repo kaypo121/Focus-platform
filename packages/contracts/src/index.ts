@@ -1,4 +1,4 @@
-export * from './domain';
+﻿export * from './domain';
 export * from './categories';
 export * from './errors';
 export * from './auth';
@@ -10,6 +10,8 @@ export * from './classification';
 export * from './events';
 export * from './analytics';
 export * from './account';
+export * from './task-plans';
+export * from './study';
 
 /** API version prefix. Kept in one place so clients and servers cannot drift. */
 export const API_PREFIX = '/api/v1';
@@ -37,4 +39,11 @@ export const API_ROUTES = {
   account: `${API_PREFIX}/account`,
   flags: `${API_PREFIX}/flags`,
   health: `${API_PREFIX}/health`,
+  studyUnderstanding: `${API_PREFIX}/study/understanding`,
+  studyStrategy: `${API_PREFIX}/study/strategy`,
+  studyObjectives: `${API_PREFIX}/study/objectives`,
+  studySessionsPrepare: `${API_PREFIX}/study/sessions/prepare`,
+  studySessionsReport: `${API_PREFIX}/study/sessions`, // + `/:id/report`
+  studyHistory: `${API_PREFIX}/study/history`,
 } as const;
+

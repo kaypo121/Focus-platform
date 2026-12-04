@@ -9,7 +9,7 @@ export const STORAGE_KEYS = {
   auth: 'auth',
   /** The active committed session envelope (policy + signature + meta). */
   activeSession: 'activeSession',
-  /** Monotonic high-water mark of trusted time (ISO string). */
+  /** Persisted time state: clock offset plus trusted/local high-water marks (ms). */
   highWaterMark: 'highWaterMark',
   /** Server/local clock offset in ms (serverTime - localTime). */
   clockOffsetMs: 'clockOffsetMs',

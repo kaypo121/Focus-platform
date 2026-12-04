@@ -37,6 +37,7 @@ export type PopupState = EnforcementView & {
 
 /** Requests the service worker handles. */
 export type WorkerRequest =
+  | { type: 'signIn'; email: string; password: string }
   | { type: 'getPopupState' }
   | { type: 'getEnforcementView' }
   | { type: 'startSession'; goalId: string; durationMinutes: number; strictness: 'normal' | 'strict'; restrictionIds: string[] }

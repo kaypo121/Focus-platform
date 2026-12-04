@@ -5,6 +5,7 @@ import { verificationKeyring } from '../shared/config';
 import { getItem, removeItem, setItem } from '../shared/storage';
 import { STORAGE_KEYS } from '../shared/storage-keys';
 import type { ActiveSession } from '../shared/types';
+import { reconcileWithServer, trustedNow } from '../shared/time';
 import { installRules, clearAllRules, installedRuleCount } from './rules';
 
 /**
@@ -53,7 +54,9 @@ export async function commitSignedPolicy(input: {
   const verification = verifySignedPolicy(
     { payload: input.policy, signature: input.signature, keyId: input.keyId },
     {
-      now: new Date(),
+      // Policy windows are server-authoritative; verify against trusted time,
+      // not the raw local clock.
+      now: (await trustedNow()).now,
       keyring: verificationKeyring(),
       userId: input.userId,
       deviceId: input.deviceId,
@@ -118,7 +121,7 @@ export async function restoreEnforcement(): Promise<{
   const verification = verifySignedPolicy(
     { payload: session.policy, signature: session.signature, keyId: session.keyId },
     {
-      now: new Date(),
+      now: (await trustedNow()).now,
       keyring: verificationKeyring(),
       userId: session.userId,
       deviceId: session.deviceId,
@@ -169,6 +172,9 @@ export async function adoptServerSession(): Promise<boolean> {
     }
     const parsed = parsePolicy(active.policy);
     if (!parsed) return false;
+
+    // The response carries the server clock; adopt it before verification.
+    await reconcileWithServer(active.serverTime);
 
     const committed = await commitSignedPolicy({
       policy: active.policy,

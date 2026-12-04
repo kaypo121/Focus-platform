@@ -18,8 +18,18 @@
     <main id="app">
       <!-- Signed-out view -->
       <section id="signedOut" class="view" hidden>
-        <p class="muted">Sign in to the web dashboard to start a focus session.</p>
-        <a id="openDashboard" class="button primary" href="http://localhost:3000/login" target="_blank" rel="noopener">Open dashboard</a>
+        <p class="muted">Sign in with your FocusGuard account to start a focus session.</p>
+        <form id="signInForm">
+          <label for="signInEmail">Email</label>
+          <input id="signInEmail" type="email" autocomplete="username" required />
+          <label for="signInPassword">Password</label>
+          <input id="signInPassword" type="password" autocomplete="current-password" required />
+          <div class="actions">
+            <button id="signInBtn" class="button primary" type="submit">Sign in</button>
+          </div>
+        </form>
+        <p id="signInMsg" class="muted"></p>
+        <a id="openDashboard" class="button ghost" href="http://localhost:3000/login" target="_blank" rel="noopener">Open dashboard</a>
       </section>
 
       <!-- Active session view -->

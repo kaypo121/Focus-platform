@@ -1,4 +1,4 @@
-/**
+﻿/**
  * Content script.
  *
  * Runs only to extract the minimum page signals needed for goal-aware
@@ -87,3 +87,22 @@ async function main(): Promise<void> {
 }
 
 void main();
+
+// SPA navigations (YouTube, etc.) do not reload the content script.
+let lastHref = location.href;
+const onNavigate = (): void => {
+  if (location.href === lastHref) return;
+  lastHref = location.href;
+  void main();
+};
+window.addEventListener('popstate', onNavigate);
+const originalPushState = history.pushState;
+history.pushState = function (...args: Parameters<History['pushState']>) {
+  originalPushState.apply(this, args);
+  onNavigate();
+};
+const originalReplaceState = history.replaceState;
+history.replaceState = function (...args: Parameters<History['replaceState']>) {
+  originalReplaceState.apply(this, args);
+  onNavigate();
+};

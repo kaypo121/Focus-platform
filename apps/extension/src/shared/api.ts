@@ -123,20 +123,25 @@ async function refreshAccessToken(auth: AuthState): Promise<boolean> {
         null,
       );
       if (!response.ok) return false;
+      // /auth/refresh returns the same envelope as login: { user, tokens }.
       const data = (await response.json()) as {
-        accessToken: string;
-        refreshToken: string;
-        accessTokenExpiresAt: string;
-        refreshTokenExpiresAt: string;
+        tokens?: {
+          accessToken: string;
+          refreshToken: string;
+          accessTokenExpiresAt: string;
+          refreshTokenExpiresAt: string;
+        };
       };
+      const tokens = data?.tokens;
+      if (!tokens?.accessToken) return false;
       const current = await isAuthenticated();
       if (!current) return false;
       await setAuth({
         ...current,
-        accessToken: data.accessToken,
-        refreshToken: data.refreshToken,
-        accessTokenExpiresAt: data.accessTokenExpiresAt,
-        refreshTokenExpiresAt: data.refreshTokenExpiresAt,
+        accessToken: tokens.accessToken,
+        refreshToken: tokens.refreshToken,
+        accessTokenExpiresAt: tokens.accessTokenExpiresAt,
+        refreshTokenExpiresAt: tokens.refreshTokenExpiresAt,
       });
       return true;
     } catch {

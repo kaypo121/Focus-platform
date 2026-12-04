@@ -1,12 +1,10 @@
-import { getItem, removeItem, setItem } from '../shared/storage';
-import type { BlockContext } from '../shared/messages';
+﻿import { getItem, removeItem, setItem } from './storage';
+import type { BlockContext } from './messages';
 
 /**
  * Block-context hand-off between the service worker and the block page.
- *
- * When the engine (or a DNR redirect) blocks a navigation, the block page needs
- * to know why. The context is stored under a short-lived key referenced by the
- * redirect URL, so no page text is ever placed in the URL itself.
+ * Stored under a short-lived key referenced by the redirect URL so no page
+ * text is ever placed in the URL itself.
  */
 
 const PREFIX = 'blockContext:';

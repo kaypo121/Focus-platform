@@ -6,6 +6,8 @@ import Link from 'next/link';
 import type {
   ActivityType,
   Device,
+  FocusPlan,
+  Goal,
   PrepareSessionRequest,
   PrepareSessionResponse,
   Restriction,
@@ -35,13 +37,17 @@ export default function NewSessionPage() {
   const authed = useRequireAuth();
   const router = useRouter();
 
+  const [goals, setGoals] = useState<Goal[]>([]);
   const [restrictions, setRestrictions] = useState<Restriction[]>([]);
   const [devices, setDevices] = useState<Device[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [planBusy, setPlanBusy] = useState(false);
+  const [plan, setPlan] = useState<FocusPlan | null>(null);
 
   const [step, setStep] = useState<Step>(1);
+  const [goalId, setGoalId] = useState('');
   const [activityType, setActivityType] = useState<ActivityType>('study');
   const [activityTitle, setActivityTitle] = useState('');
   const [activityDescription, setActivityDescription] = useState('');
@@ -55,10 +61,12 @@ export default function NewSessionPage() {
     setLoading(true);
     setError('');
     try {
-      const [r, d] = await Promise.all([
+      const [g, r, d] = await Promise.all([
+        apiRequest<{ goals: Goal[] }>('/goals'),
         apiRequest<{ restrictions: Restriction[] }>('/restrictions'),
         apiRequest<{ devices: Device[] }>('/devices'),
       ]);
+      setGoals(g.goals);
       setRestrictions(r.restrictions);
       setDevices(d.devices);
     } catch (err) {
@@ -68,22 +76,17 @@ export default function NewSessionPage() {
     }
   }, []);
 
-  useEffect(() => {
-    if (authed) void load();
-  }, [authed, load]);
+  useEffect(() => { if (authed) void load(); }, [authed, load]);
 
   const extension = useMemo(
     () => devices.find((d) => d.type === 'chrome_extension' || d.type === 'edge_extension') ?? null,
     [devices],
   );
+  const selectedGoal = useMemo(() => goals.find((g) => g.id === goalId) ?? null, [goals, goalId]);
 
   if (!authed) return <AuthLoading />;
 
-  function setDuration(value: number) {
-    setDurationMinutes(value);
-    setCustomDuration(String(value));
-  }
-
+  function setDuration(value: number) { setDurationMinutes(value); setCustomDuration(String(value)); }
   function onCustomDuration(value: string) {
     setCustomDuration(value);
     const parsed = Number(value);
@@ -93,33 +96,50 @@ export default function NewSessionPage() {
   const canContinueActivity = activityTitle.trim().length >= 2;
   const durationValid = Number.isInteger(durationMinutes) && durationMinutes >= MIN_DURATION_MINUTES && durationMinutes <= MAX_DURATION_MINUTES;
 
+  async function generatePlan(): Promise<void> {
+    if (!canContinueActivity) return;
+    setPlanBusy(true);
+    setError('');
+    try {
+      const result = await apiRequest<FocusPlan>('/goals/plan', {
+        method: 'POST',
+        body: {
+          ...(goalId ? { goalId } : {}),
+          title: activityTitle.trim(),
+          description: activityDescription.trim() || selectedGoal?.description || activityTitle.trim(),
+          expectedOutcome: selectedGoal?.expectedOutcome ?? '',
+          deadlineAt: selectedGoal?.deadlineAt ?? null,
+          priority: selectedGoal?.priority ?? 'medium',
+          availableMinutesPerDay: 120,
+        },
+      });
+      setPlan(result);
+      setDuration(result.recommendedSessionMinutes);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Could not generate focus plan.');
+    } finally {
+      setPlanBusy(false);
+    }
+  }
+
   async function prepare(): Promise<void> {
-    if (!extension) {
-      setError('Register the FocusGuard extension before starting a session.');
-      return;
-    }
-    if (!canContinueActivity || !durationValid) {
-      setError(`Enter an activity and a duration between ${MIN_DURATION_MINUTES} and ${MAX_DURATION_MINUTES} minutes.`);
-      return;
-    }
+    if (!extension) { setError('Register the FocusGuard extension before starting a session.'); return; }
+    if (!canContinueActivity || !durationValid) { setError(`Enter an activity and a duration between ${MIN_DURATION_MINUTES} and ${MAX_DURATION_MINUTES} minutes.`); return; }
     setError('');
     setBusy(true);
     try {
       const body: PrepareSessionRequest = {
-        activity: {
-          type: activityType,
-          title: activityTitle.trim(),
-          description: activityDescription.trim(),
-        },
+        ...(goalId ? { goalId } : {}),
+        activity: { type: activityType, title: activityTitle.trim(), description: activityDescription.trim() },
         durationMinutes,
         strictness,
         restrictionIds: selected,
+        extraRestrictions: [],
+        completionMode: 'fixed_duration',
         deviceId: extension.id,
       };
       const response = await apiRequest<PrepareSessionResponse>('/sessions/prepare', {
-        method: 'POST',
-        body,
-        idempotencyKey: crypto.randomUUID(),
+        method: 'POST', body, idempotencyKey: crypto.randomUUID(),
       });
       setPreview(response);
       setStep(4);
@@ -135,10 +155,7 @@ export default function NewSessionPage() {
     setError('');
     setBusy(true);
     try {
-      await apiRequest<StartSessionResponse>(`/sessions/${preview.session.id}/start`, {
-        method: 'POST',
-        idempotencyKey: crypto.randomUUID(),
-      });
+      await apiRequest<StartSessionResponse>(`/sessions/${preview.session.id}/start`, { method: 'POST', idempotencyKey: crypto.randomUUID() });
       router.push(`/sessions/${preview.session.id}`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not start the session.');
@@ -150,13 +167,7 @@ export default function NewSessionPage() {
     setSelected((current) => (current.includes(id) ? current.filter((x) => x !== id) : [...current, id]));
   }
 
-  if (loading) {
-    return (
-      <div className="empty">
-        <span className="spinner" aria-label="Loading" />
-      </div>
-    );
-  }
+  if (loading) return <div className="empty"><span className="spinner" aria-label="Loading" /></div>;
 
   if (!extension) {
     return (
@@ -164,13 +175,8 @@ export default function NewSessionPage() {
         <h1>Start a focus session</h1>
         <div className="card empty">
           <p>No browser extension is registered yet.</p>
-          <p className="hint">
-            FocusGuard enforces sessions locally in Chrome or Edge. Install the extension and sign in once, then return
-            here.
-          </p>
-          <Link href="/settings" className="button sm mt">
-            View devices in settings
-          </Link>
+          <p className="hint">Install the extension and sign in once, then return here.</p>
+          <Link href="/settings" className="button sm mt">View devices in settings</Link>
         </div>
       </div>
     );
@@ -193,46 +199,48 @@ export default function NewSessionPage() {
           <div className="stack">
             <h2>What are you doing?</h2>
             <p className="hint">FocusGuard uses this activity to judge whether pages are relevant during the session.</p>
+            {goals.length > 0 && (
+              <div className="field">
+                <label htmlFor="goalId">Link to goal (optional)</label>
+                <select id="goalId" value={goalId} onChange={(e) => {
+                  const id = e.target.value;
+                  setGoalId(id);
+                  const g = goals.find((x) => x.id === id);
+                  if (g) { setActivityTitle(g.title); setActivityDescription(g.description); }
+                }}>
+                  <option value="">No linked goal</option>
+                  {goals.map((g) => <option key={g.id} value={g.id}>{g.title} ({g.priority})</option>)}
+                </select>
+                {selectedGoal?.deadlineAt && <p className="hint small">Deadline: {new Date(selectedGoal.deadlineAt).toLocaleString()}</p>}
+              </div>
+            )}
             <div className="chips" role="radiogroup" aria-label="Activity type">
               {ACTIVITIES.map((item) => (
-                <button
-                  key={item.type}
-                  type="button"
-                  className={`chip ${activityType === item.type ? 'selected' : ''}`}
-                  aria-pressed={activityType === item.type}
-                  onClick={() => setActivityType(item.type)}
-                >
-                  {item.label}
-                </button>
+                <button key={item.type} type="button" className={`chip ${activityType === item.type ? 'selected' : ''}`} aria-pressed={activityType === item.type} onClick={() => setActivityType(item.type)}>{item.label}</button>
               ))}
             </div>
             <p className="hint small">{ACTIVITIES.find((a) => a.type === activityType)?.hint}</p>
             <div className="field">
               <label htmlFor="activityTitle">Activity title</label>
-              <input
-                id="activityTitle"
-                value={activityTitle}
-                onChange={(e) => setActivityTitle(e.target.value)}
-                placeholder="e.g. Study for biology exam"
-                maxLength={120}
-              />
+              <input id="activityTitle" value={activityTitle} onChange={(e) => setActivityTitle(e.target.value)} placeholder="e.g. Study for biology exam" maxLength={120} />
             </div>
             <div className="field">
               <label htmlFor="activityDescription">Task description (optional)</label>
-              <textarea
-                id="activityDescription"
-                value={activityDescription}
-                onChange={(e) => setActivityDescription(e.target.value)}
-                placeholder="What should count as relevant? Add details to improve relevance decisions."
-                maxLength={2000}
-                rows={4}
-              />
+              <textarea id="activityDescription" value={activityDescription} onChange={(e) => setActivityDescription(e.target.value)} placeholder="What should count as relevant?" maxLength={2000} rows={4} />
             </div>
             <div className="row">
-              <button className="button primary" type="button" disabled={!canContinueActivity} onClick={() => setStep(2)}>
-                Continue
-              </button>
+              <button className="button ghost" type="button" onClick={() => void generatePlan()} disabled={!canContinueActivity || planBusy}>{planBusy ? 'Planning...' : 'Generate focus plan'}</button>
+              <button className="button primary" type="button" disabled={!canContinueActivity} onClick={() => setStep(2)}>Continue</button>
             </div>
+            {plan && (
+              <div className="card">
+                <strong>Suggested plan</strong>
+                <p className="small">{plan.summary}</p>
+                <p className="hint small">{plan.recommendedSessionMinutes} min sessions, {plan.recommendedSessionsPerDay}/day, {plan.suggestedBreakMinutes} min breaks.</p>
+                <ul className="muted small">{plan.taskBreakdown.map((s) => <li key={s.title}><strong>{s.title}</strong> ({s.estimatedMinutes}m): {s.description}</li>)}</ul>
+                {plan.warnings.length > 0 && <ul className="muted small">{plan.warnings.map((w) => <li key={w}>{w}</li>)}</ul>}
+              </div>
+            )}
           </div>
         )}
 
@@ -243,37 +251,18 @@ export default function NewSessionPage() {
               <label>Duration</label>
               <div className="chips">
                 {DURATIONS.map((minutes) => (
-                  <button
-                    key={minutes}
-                    type="button"
-                    className={`chip ${durationMinutes === minutes ? 'selected' : ''}`}
-                    aria-pressed={durationMinutes === minutes}
-                    onClick={() => setDuration(minutes)}
-                  >
-                    {minutes} min
-                  </button>
+                  <button key={minutes} type="button" className={`chip ${durationMinutes === minutes ? 'selected' : ''}`} aria-pressed={durationMinutes === minutes} onClick={() => setDuration(minutes)}>{minutes} min</button>
                 ))}
               </div>
             </div>
             <div className="field">
               <label htmlFor="customDuration">Custom duration (minutes)</label>
-              <input
-                id="customDuration"
-                type="number"
-                min={MIN_DURATION_MINUTES}
-                max={MAX_DURATION_MINUTES}
-                value={customDuration}
-                onChange={(e) => onCustomDuration(e.target.value)}
-              />
+              <input id="customDuration" type="number" min={MIN_DURATION_MINUTES} max={MAX_DURATION_MINUTES} value={customDuration} onChange={(e) => onCustomDuration(e.target.value)} />
               <p className="hint small">{MIN_DURATION_MINUTES}-{MAX_DURATION_MINUTES} minutes.</p>
             </div>
             <div className="field">
               <label htmlFor="strictness">Mode</label>
-              <select
-                id="strictness"
-                value={strictness}
-                onChange={(e) => setStrictness(e.target.value as 'normal' | 'strict')}
-              >
+              <select id="strictness" value={strictness} onChange={(e) => setStrictness(e.target.value as 'normal' | 'strict')}>
                 <option value="normal">Normal - manual blocks still apply</option>
                 <option value="strict">Strict - cannot pause, shorten, or edit</option>
               </select>
@@ -287,16 +276,10 @@ export default function NewSessionPage() {
                   <li>The only early exit is a signed emergency release with a stated reason and cooldown.</li>
                 </ul>
               </div>
-            ) : (
-              <p className="hint">Normal mode still blocks your manual restrictions until the committed end time.</p>
-            )}
+            ) : <p className="hint">Normal mode still blocks your manual restrictions until the committed end time.</p>}
             <div className="row">
-              <button className="button ghost" type="button" onClick={() => setStep(1)}>
-                Back
-              </button>
-              <button className="button primary" type="button" disabled={!durationValid} onClick={() => setStep(3)}>
-                Continue
-              </button>
+              <button className="button ghost" type="button" onClick={() => setStep(1)}>Back</button>
+              <button className="button primary" type="button" disabled={!durationValid} onClick={() => setStep(3)}>Continue</button>
             </div>
           </div>
         )}
@@ -309,40 +292,24 @@ export default function NewSessionPage() {
               <div className="empty">
                 <p>No saved restrictions.</p>
                 <p className="hint">You can still start; activity-aware classification will still apply.</p>
-                <Link href="/restrictions" className="button sm mt">
-                  Add restrictions
-                </Link>
+                <Link href="/restrictions" className="button sm mt">Add restrictions</Link>
               </div>
             ) : (
               <div className="chips">
                 {restrictions.map((restriction) => {
                   const active = selected.includes(restriction.id);
-                  const label =
-                    restriction.kind === 'category'
-                      ? CATEGORY_LABELS[restriction.value as keyof typeof CATEGORY_LABELS] ?? restriction.value
-                      : restriction.value;
+                  const label = restriction.kind === 'category' ? CATEGORY_LABELS[restriction.value as keyof typeof CATEGORY_LABELS] ?? restriction.value : restriction.value;
                   return (
-                    <button
-                      key={restriction.id}
-                      type="button"
-                      className={`chip ${active ? 'selected' : ''}`}
-                      aria-pressed={active}
-                      onClick={() => toggleRestriction(restriction.id)}
-                    >
-                      {label}
-                      {active ? ' ✓' : ''}
+                    <button key={restriction.id} type="button" className={`chip ${active ? 'selected' : ''}`} aria-pressed={active} onClick={() => toggleRestriction(restriction.id)}>
+                      {label}{active ? ' ✓' : ''}
                     </button>
                   );
                 })}
               </div>
             )}
             <div className="row">
-              <button className="button ghost" type="button" onClick={() => setStep(2)}>
-                Back
-              </button>
-              <button className="button primary" type="button" onClick={() => void prepare()} disabled={busy || !durationValid}>
-                {busy ? 'Preparing...' : 'Review commitment'}
-              </button>
+              <button className="button ghost" type="button" onClick={() => setStep(2)}>Back</button>
+              <button className="button primary" type="button" onClick={() => void prepare()} disabled={busy || !durationValid}>{busy ? 'Preparing...' : 'Review commitment'}</button>
             </div>
           </div>
         )}
@@ -355,61 +322,34 @@ export default function NewSessionPage() {
                 <p className="label faint small">Activity</p>
                 <strong>{preview.preview.activityTitle ?? preview.preview.goalTitle}</strong>
                 <p className="muted small">{preview.preview.activityDescription ?? preview.preview.goalDescription}</p>
+                {preview.preview.expectedOutcome && <p className="hint small">Expected outcome: {preview.preview.expectedOutcome}</p>}
               </div>
               <div>
                 <p className="label faint small">Session</p>
-                <p className="small">
-                  {preview.preview.durationMinutes} minutes · <span className="pill strict">{preview.preview.strictness}</span>
-                </p>
-                <p className="hint">
-                  Starts {new Date(preview.preview.startAt).toLocaleTimeString()} · ends{' '}
-                  {new Date(preview.preview.expectedEndAt).toLocaleTimeString()}
-                </p>
+                <p className="small">{preview.preview.durationMinutes} minutes • <span className="pill strict">{preview.preview.strictness}</span></p>
+                <p className="hint">Starts {new Date(preview.preview.startAt).toLocaleTimeString()} • ends {new Date(preview.preview.expectedEndAt).toLocaleTimeString()}</p>
               </div>
             </div>
-
             <div>
               <p className="label faint small">Restrictions</p>
-              {preview.preview.restrictions.length === 0 ? (
-                <p className="muted small">None. Activity-aware classification will still apply.</p>
-              ) : (
-                <div className="chips">
-                  {preview.preview.restrictions.map((r) => (
-                    <span key={`${r.kind}:${r.value}`} className="pill">
-                      {r.label}
-                    </span>
-                  ))}
-                </div>
+              {preview.preview.restrictions.length === 0 ? <p className="muted small">None. Activity-aware classification will still apply.</p> : (
+                <div className="chips">{preview.preview.restrictions.map((r) => <span key={`${r.kind}:${r.value}`} className="pill">{r.label}</span>)}</div>
               )}
             </div>
-
             <div className="card">
               <strong>Before you commit</strong>
-              <ul className="muted small">
-                {preview.preview.warnings.map((warning) => (
-                  <li key={warning}>{warning}</li>
-                ))}
-              </ul>
+              <ul className="muted small">{preview.preview.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
             </div>
-
             {error && <p className="error-text">{error}</p>}
-
             <div className="row">
-              <button className="button ghost" type="button" onClick={() => setStep(3)} disabled={busy}>
-                Back
-              </button>
-              <button className="button primary" type="button" onClick={() => void commit()} disabled={busy}>
-                {busy ? 'Committing...' : 'Commit and start'}
-              </button>
+              <button className="button ghost" type="button" onClick={() => setStep(3)} disabled={busy}>Back</button>
+              <button className="button primary" type="button" onClick={() => void commit()} disabled={busy}>{busy ? 'Committing...' : 'Commit and start'}</button>
             </div>
           </div>
         )}
       </div>
 
-      <p className="hint">
-        Session enforced by <strong>{extension.name}</strong> · last seen{' '}
-        {extension.lastSeenAt ? new Date(extension.lastSeenAt).toLocaleString() : 'never'}
-      </p>
+      <p className="hint">Session enforced by <strong>{extension.name}</strong> • last seen {extension.lastSeenAt ? new Date(extension.lastSeenAt).toLocaleString() : 'never'}</p>
     </div>
   );
 }

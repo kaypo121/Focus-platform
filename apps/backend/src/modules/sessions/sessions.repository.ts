@@ -1,10 +1,12 @@
-import { Inject, Injectable } from '@nestjs/common';
-import { and, desc, eq, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+﻿import { Inject, Injectable } from '@nestjs/common';
+import { and, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 import { DATABASE, type Database } from '../../db/db.module';
 import {
   activityEvents,
   emergencyReleases,
   focusSessions,
+  goals,
+  sessionDevices,
   sessionPolicySnapshots,
   type FocusSession,
   type SessionPolicySnapshot,
@@ -19,8 +21,15 @@ export type CreateSessionInput = {
   activityTitle?: string | null;
   activityDescription?: string | null;
   deviceId: string;
+  taskPlanId?: string | null;
   strictness: 'normal' | 'strict';
   durationMinutes: number;
+  /** Completion condition; defaults to fixed_duration for ordinary sessions. */
+  completionMode?: string;
+  /** Hard cap for task-completion modes; null for fixed_duration. */
+  maxDurationMinutes?: number | null;
+  /** Session-scoped restriction values that expire with the session. */
+  extraRestrictions?: unknown[];
   restrictionIds: string[];
 };
 
@@ -31,7 +40,13 @@ export class SessionsRepository {
   async create(input: CreateSessionInput): Promise<FocusSession> {
     const [row] = await this.db
       .insert(focusSessions)
-      .values({ ...input, status: 'configuring' })
+      .values({
+        ...input,
+        completionMode: input.completionMode ?? 'fixed_duration',
+        maxDurationMinutes: input.maxDurationMinutes ?? null,
+        extraRestrictions: input.extraRestrictions ?? [],
+        status: 'configuring',
+      })
       .returning();
     return row!;
   }
@@ -45,13 +60,21 @@ export class SessionsRepository {
     return row;
   }
 
-  async findActive(userId: string, deviceId?: string): Promise<FocusSession | undefined> {
-    const conditions = [eq(focusSessions.userId, userId), eq(focusSessions.status, 'active')];
-    if (deviceId) conditions.push(eq(focusSessions.deviceId, deviceId));
+    async findActive(userId: string, deviceId?: string): Promise<FocusSession | undefined> {
+    if (deviceId) {
+      const [row] = await this.db
+        .select({ session: focusSessions })
+        .from(focusSessions)
+        .innerJoin(sessionDevices, eq(sessionDevices.sessionId, focusSessions.id))
+        .where(and(eq(focusSessions.userId, userId), eq(focusSessions.status, 'active'), eq(sessionDevices.deviceId, deviceId)))
+        .orderBy(desc(focusSessions.startAt))
+        .limit(1);
+      return row?.session;
+    }
     const [row] = await this.db
       .select()
       .from(focusSessions)
-      .where(and(...conditions))
+      .where(and(eq(focusSessions.userId, userId), eq(focusSessions.status, 'active')))
       .orderBy(desc(focusSessions.startAt))
       .limit(1);
     return row;
@@ -71,6 +94,33 @@ export class SessionsRepository {
   }
 
   /**
+   * Active sessions where the user has reported the objective done but the
+   * session was not finalised yet (e.g. a combined session whose minimum time
+   * elapsed while the dashboard was closed).
+   */
+  async findActiveWithTaskCompleted(userId: string): Promise<FocusSession[]> {
+    return this.db
+      .select()
+      .from(focusSessions)
+      .where(
+        and(
+          eq(focusSessions.userId, userId),
+          eq(focusSessions.status, 'active'),
+          isNotNull(focusSessions.taskCompletedAt),
+        ),
+      );
+  }
+
+  async setTaskCompletedAt(sessionId: string, at: Date): Promise<FocusSession | undefined> {
+    const [row] = await this.db
+      .update(focusSessions)
+      .set({ taskCompletedAt: at, updatedAt: new Date() })
+      .where(and(eq(focusSessions.id, sessionId), eq(focusSessions.status, 'active')))
+      .returning();
+    return row;
+  }
+
+  /**
    * Optimistic transition: the row only changes when it is still in one of the
    * expected states. This is what makes "no pause / no shorten" enforceable at
    * the database level rather than in a UI.
@@ -83,9 +133,11 @@ export class SessionsRepository {
       startAt: Date;
       scheduledEndAt: Date;
       actualEndAt: Date;
+      taskCompletedAt: Date | null;
       completedReason: string;
       emergencyReleased: boolean;
       deviceId: string;
+  taskPlanId?: string | null;
     }> = {},
   ): Promise<FocusSession | undefined> {
     const [row] = await this.db
@@ -169,6 +221,22 @@ export class SessionsRepository {
       .limit(limit);
   }
 
+  /**
+   * Sessions that belong to a study objective (a goal carrying study
+   * metadata). Used by Study Focus Mode history so ordinary goal sessions are
+   * not mixed in.
+   */
+  async historyForStudy(userId: string, limit: number): Promise<FocusSession[]> {
+    const rows = await this.db
+      .select({ session: focusSessions })
+      .from(focusSessions)
+      .innerJoin(goals, eq(goals.id, focusSessions.goalId))
+      .where(and(eq(focusSessions.userId, userId), isNotNull(goals.subject)))
+      .orderBy(desc(focusSessions.createdAt))
+      .limit(limit);
+    return rows.map((row) => row.session);
+  }
+
   async findEmergencyRelease(sessionId: string) {
     const [row] = await this.db
       .select()
@@ -187,7 +255,8 @@ export class SessionsRepository {
     reason: string;
     availableAt: Date;
   }) {
-    const [row] = await this.db.insert(emergencyReleases).values(input).returning();
+    const { ...rest } = input;
+    const [row] = await this.db.insert(emergencyReleases).values(rest).returning();
     return row!;
   }
 
@@ -224,4 +293,51 @@ export class SessionsRepository {
       .returning({ id: focusSessions.id });
     return rows.length;
   }
+
+  async upsertSessionDevice(input: { sessionId: string; deviceId: string; userId: string; policyVersion: number; state?: string; enforcementStatus?: string }) {
+    const [row] = await this.db.insert(sessionDevices).values({
+      sessionId: input.sessionId,
+      deviceId: input.deviceId,
+      userId: input.userId,
+      policyVersion: input.policyVersion,
+      state: input.state ?? 'pending',
+      enforcementStatus: input.enforcementStatus ?? 'unknown',
+      lastSeenAt: new Date(),
+      updatedAt: new Date(),
+    }).onConflictDoUpdate({
+      target: [sessionDevices.sessionId, sessionDevices.deviceId],
+      set: {
+        policyVersion: input.policyVersion,
+        state: input.state ?? 'pending',
+        enforcementStatus: input.enforcementStatus ?? 'unknown',
+        lastSeenAt: new Date(),
+        updatedAt: new Date(),
+      },
+    }).returning();
+    return row;
+  }
+
+  async ackSessionDevice(sessionId: string, deviceId: string, policyVersion: number, enforcementStatus: string) {
+    const [row] = await this.db.update(sessionDevices).set({
+      state: enforcementStatus === 'ok' ? 'enforcing' : 'degraded',
+      policyVersion,
+      acknowledgedAt: new Date(),
+      enforcementStatus,
+      lastSeenAt: new Date(),
+      updatedAt: new Date(),
+    }).where(and(eq(sessionDevices.sessionId, sessionId), eq(sessionDevices.deviceId, deviceId))).returning();
+    return row;
+  }
+
+  async listSessionDevices(sessionId: string) {
+    return this.db.select().from(sessionDevices).where(eq(sessionDevices.sessionId, sessionId)).orderBy(desc(sessionDevices.updatedAt));
+  }
+
+  async sessionHasDevice(sessionId: string, deviceId: string): Promise<boolean> {
+    const [row] = await this.db.select({ id: sessionDevices.id }).from(sessionDevices)
+      .where(and(eq(sessionDevices.sessionId, sessionId), eq(sessionDevices.deviceId, deviceId))).limit(1);
+    return Boolean(row);
+  }
+
+
 }

@@ -1,0 +1,89 @@
+import { describe, expect, it } from 'vitest';
+import { studyStrategySchema, studyUnderstandingSchema } from '@focusguard/contracts';
+import type { AppConfig } from '../../config/env';
+import { StudyAiService } from './study-ai.service';
+
+/**
+ * Deterministic-fallback tests for StudyAiService.
+ *
+ * The heuristic path must be exercised with no LLM configured so the tests are
+ * offline, fast and reproducible. The LLM path itself is only reachable with a
+ * real provider and is covered by the AI evaluation harness, not here.
+ */
+function config(overrides: Partial<AppConfig> = {}): AppConfig {
+  return {
+    CLASSIFIER_PROVIDER: 'heuristic',
+    CLASSIFIER_MODEL: 'heuristic-v1',
+    CLASSIFIER_BASE_URL: 'https://api.openai.com/v1',
+    OLLAMA_BASE_URL: 'http://localhost:11434',
+    OLLAMA_MODEL: 'llama3.2',
+    CLASSIFIER_API_KEY: '',
+    CLASSIFIER_TIMEOUT_MS: 1000,
+    CLASSIFIER_KILL_SWITCH: false,
+    ...overrides,
+  } as unknown as AppConfig;
+}
+
+const DATABASE_PROMPT =
+  'I need to study Database Management. I want to understand database normalization, learn 1NF, 2NF and 3NF, and practise SQL. My examination is in 2 days.';
+
+describe('StudyAiService deterministic fallback', () => {
+  it('extracts the subject, objectives, deadline and restrictions from a database study prompt', async () => {
+    const service = new StudyAiService(config());
+    const outcome = await service.understand({ naturalLanguage: DATABASE_PROMPT, availableMinutesPerDay: 120 });
+
+    expect(outcome.degraded).toBe(true);
+    expect(outcome.value.source).toBe('heuristic');
+    expect(outcome.value.subject).toBe('Database Management');
+
+    const objectives = outcome.value.learningObjectives.join(' ').toLowerCase();
+    expect(objectives).toContain('normaliz');
+    expect(objectives).toContain('sql');
+
+    expect(outcome.value.deadlineAt).not.toBeNull();
+    // "in 2 days" is exactly 48h away -> the deadline is judged high priority.
+    expect(outcome.value.priority).toBe('high');
+
+    expect(outcome.value.recommendedRestrictions.length).toBeGreaterThan(0);
+    for (const restriction of outcome.value.recommendedRestrictions) {
+      expect(restriction.kind).toBe('category');
+    }
+    // Never claim to be a model when it is not.
+    expect(outcome.value.modelVersion).toBe('heuristic-v1');
+  });
+
+  it('produces a strict-contract-valid understanding even for vague input', async () => {
+    const service = new StudyAiService(config());
+    const outcome = await service.understand({ naturalLanguage: 'I want to revise something useful today.', availableMinutesPerDay: 60 });
+    expect(studyUnderstandingSchema.safeParse(outcome.value).success).toBe(true);
+    expect(outcome.value.learningObjectives.length).toBeGreaterThanOrEqual(1);
+  });
+
+  it('generates a strategy that satisfies the strategy contract', async () => {
+    const service = new StudyAiService(config());
+    const understanding = (await service.understand({ naturalLanguage: DATABASE_PROMPT, availableMinutesPerDay: 120 })).value;
+    const outcome = await service.strategize({ understanding, availableMinutesPerDay: 120 });
+
+    expect(outcome.value.source).toBe('heuristic');
+    expect(studyStrategySchema.safeParse(outcome.value).success).toBe(true);
+    expect(outcome.value.activities.length).toBeGreaterThanOrEqual(1);
+    expect(outcome.value.focusSessionMinutes).toBeGreaterThanOrEqual(15);
+    expect(outcome.value.deadlineAware).toBe(true);
+    // A completed timer is never presented as proof of learning.
+    expect(outcome.value.warnings.join(' ').toLowerCase()).toContain('not proof of learning');
+  });
+
+  it('falls back to the heuristic when the LLM is disabled by the kill switch', async () => {
+    const service = new StudyAiService(config({ CLASSIFIER_PROVIDER: 'openai', CLASSIFIER_KILL_SWITCH: true }));
+    const outcome = await service.understand({ naturalLanguage: DATABASE_PROMPT, availableMinutesPerDay: 120 });
+    expect(outcome.degraded).toBe(true);
+    expect(outcome.value.source).toBe('heuristic');
+  });
+
+  it('falls back when an openai provider is selected without an API key', async () => {
+    const service = new StudyAiService(config({ CLASSIFIER_PROVIDER: 'openai', CLASSIFIER_API_KEY: '' }));
+    const outcome = await service.understand({ naturalLanguage: DATABASE_PROMPT, availableMinutesPerDay: 120 });
+    expect(outcome.degraded).toBe(true);
+    expect(outcome.warnings.length).toBeGreaterThan(0);
+  });
+});

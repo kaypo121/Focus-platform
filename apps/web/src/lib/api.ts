@@ -80,7 +80,7 @@ async function parseError(response: Response): Promise<ApiError> {
 
 let refreshPromise: Promise<boolean> | null = null;
 
-async function refreshTokens(): Promise<boolean> {
+export async function refreshTokens(): Promise<boolean> {
   if (refreshPromise) return refreshPromise;
   refreshPromise = (async () => {
     const refreshToken = localStorage.getItem(REFRESH_KEY);
@@ -92,8 +92,10 @@ async function refreshTokens(): Promise<boolean> {
         body: JSON.stringify({ refreshToken }),
       });
       if (!response.ok) return false;
-      const data = (await response.json()) as Tokens;
-      storeTokens(data);
+      // /auth/refresh returns the same envelope as login: { user, tokens }.
+      const data = (await response.json()) as { tokens: Tokens };
+      if (!data?.tokens?.accessToken) return false;
+      storeTokens(data.tokens);
       return true;
     } catch {
       return false;

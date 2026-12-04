@@ -11,6 +11,7 @@ import { GoalsModule } from './modules/goals/goals.module';
 import { RestrictionsModule } from './modules/restrictions/restrictions.module';
 import { SessionsModule } from './modules/sessions/sessions.module';
 import { SummariesModule } from './modules/summaries/summaries.module';
+import { StudyModule } from './modules/study/study.module';
 import { ClassificationModule } from './modules/classification/classification.module';
 import { EventsModule } from './modules/events/events.module';
 import { AnalyticsModule } from './modules/analytics/analytics.module';
@@ -29,6 +30,7 @@ import { HealthModule } from './modules/health/health.module';
     RestrictionsModule,
     SummariesModule,
     SessionsModule,
+    StudyModule,
     FlagsModule,
     ClassificationModule,
     EventsModule,

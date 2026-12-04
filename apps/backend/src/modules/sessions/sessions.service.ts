@@ -1,22 +1,20 @@
-import { randomUUID } from 'node:crypto';
-import { Inject, Injectable, Logger } from '@nestjs/common';
-import {
-  canTransition,
-  type ActiveSessionResponse,
-  type CompleteSessionRequest,
-  type EmergencyExitRequest,
-  type EmergencyExitResponse,
-  type FocusSession,
-  type PrepareSessionRequest,
-  type PrepareSessionResponse,
-  type SessionHistoryResponse,
-  type SessionSummary,
-  type StartSessionResponse,
+﻿import { randomUUID } from 'node:crypto';
+import { Inject, Injectable } from '@nestjs/common';
+import type {
+  ActiveSessionResponse,
+  CompleteSessionRequest,
+  CompletionMode,
+  EmergencyExitRequest,
+  PrepareSessionRequest,
+  PrepareSessionResponse,
+  SessionHistoryResponse,
+  StartSessionResponse,
 } from '@focusguard/contracts';
-import { parsePolicy, randomNonce, releasePayloadSchema, type SessionPolicy } from '@focusguard/policy-schema';
-import { CONFIG, type AppConfig } from '../../config/env';
+import { randomNonce, type ReleasePayload, type SessionPolicy } from '@focusguard/policy-schema';
 import { AppError } from '../../common/app-error';
 import { AuditService } from '../../common/audit.service';
+import { CONFIG, type AppConfig } from '../../config/env';
+import type { FocusSession } from '../../db/schema';
 import { DevicesService } from '../devices/devices.service';
 import { GoalsService } from '../goals/goals.service';
 import { RestrictionsService } from '../restrictions/restrictions.service';
@@ -24,513 +22,613 @@ import { SummariesService } from '../summaries/summaries.service';
 import { PolicyBuilderService } from './policy-builder.service';
 import { PolicySignerService } from './policy-signer.service';
 import { SessionsRepository } from './sessions.repository';
-import type { FocusSession as FocusSessionRow } from '../../db/schema';
 
-const PREPARE_TTL_MS = 30 * 60 * 1000;
-const COMPLETION_TOLERANCE_MS = 5_000;
-const RELEASE_VALIDITY_MS = 10 * 60 * 1000;
-
+/**
+ * Session orchestrator — owns the full lifecycle including state machine,
+ * signed policy generation, and emergency releases.
+ */
 @Injectable()
 export class SessionsService {
-  private readonly logger = new Logger('SessionsService');
-
   constructor(
     @Inject(CONFIG) private readonly config: AppConfig,
     @Inject(SessionsRepository) private readonly repo: SessionsRepository,
     @Inject(GoalsService) private readonly goals: GoalsService,
-    @Inject(RestrictionsService) private readonly restrictions: RestrictionsService,
     @Inject(DevicesService) private readonly devices: DevicesService,
+    @Inject(RestrictionsService) private readonly restrictions: RestrictionsService,
     @Inject(PolicyBuilderService) private readonly builder: PolicyBuilderService,
     @Inject(PolicySignerService) private readonly signer: PolicySignerService,
     @Inject(SummariesService) private readonly summaries: SummariesService,
     @Inject(AuditService) private readonly audit: AuditService,
   ) {}
 
+  /**
+   * Prepare a session: create the row, fetch references, preview the policy.
+   * Not committed yet — the user reviews the preview before clicking Start.
+   */
   async prepare(userId: string, input: PrepareSessionRequest): Promise<PrepareSessionResponse> {
-    const active = await this.repo.findActive(userId);
-    if (active) throw new AppError('CONFLICT', 'A focus session is already active.', 409);
-
-    await this.devices.assertOwned(userId, input.deviceId);
-    const rules = await this.restrictions.resolveForSession(userId, input.restrictionIds);
-
-    const goal = input.goalId ? await this.goals.assertOwned(userId, input.goalId) : null;
-    const activity = input.activity
-      ? {
-          type: input.activity.type,
-          title: input.activity.title.trim(),
-          description: (input.activity.description ?? '').trim(),
-        }
-      : null;
-    if (!goal && !activity) {
-      throw new AppError('VALIDATION_ERROR', 'Select an activity or goal before starting a session.', 400);
+    // The request requires either a goalId or an activity (enforced by the
+    // contracts schema superRefine). Check goal ownership if provided.
+    if (input.goalId) {
+      await this.goals.assertOwned(userId, input.goalId);
     }
 
-    const contextTitle = activity?.title ?? goal!.title;
-    const contextDescription =
-      activity?.description || goal?.description || `Stay focused on ${contextTitle}.`;
+    // Check device belongs to this user.
+    await this.devices.assertOwned(userId, input.deviceId);
 
-    const now = new Date();
-    const expectedEnd = new Date(now.getTime() + input.durationMinutes * 60_000);
+    // Restriction rules are user-scoped.
+    const restrictionRules = input.restrictionIds.length > 0
+      ? await this.restrictions.resolveForSession(userId, input.restrictionIds)
+      : [];
+
+    // Reject while an active session exists.
+    const existing = await this.repo.findActive(userId);
+    if (existing) {
+      throw AppError.conflict('You already have an active session. Complete it before starting a new one.');
+    }
+
+    // Derive goal fields for the session row.
+    let goalTitle = input.activity?.title ?? 'Focus session';
+    let goalDescription = input.activity?.description ?? '';
+    if (input.goalId) {
+      const goal = await this.goals.get(userId, input.goalId);
+      goalTitle = goal.title;
+      goalDescription = goal.description ?? '';
+    }
+
+    const completionMode = input.completionMode;
+    const maxDurationMinutes = completionMode === 'fixed_duration' ? null : input.maxDurationMinutes ?? null;
+
     const session = await this.repo.create({
       userId,
-      goalId: goal?.id ?? null,
-      goalTitle: contextTitle,
-      activityType: activity?.type ?? null,
-      activityTitle: activity?.title ?? null,
-      activityDescription: activity?.description ?? null,
+      goalId: input.goalId ?? null,
+      goalTitle,
+      activityType: input.activity?.type ?? null,
+      activityTitle: input.activity?.title ?? null,
+      activityDescription: input.activity?.description ?? null,
       deviceId: input.deviceId,
+      taskPlanId: null,
       strictness: input.strictness,
       durationMinutes: input.durationMinutes,
-      restrictionIds: input.restrictionIds,
+      completionMode,
+      maxDurationMinutes,
+      extraRestrictions: input.extraRestrictions,
+      restrictionIds: restrictionRules.map((r) => r.id),
     });
 
-    await this.audit.record(userId, 'session.prepared', {
-      sessionId: session.id,
-      strictness: input.strictness,
-      durationMinutes: input.durationMinutes,
-      restrictions: rules.length,
-      activityType: activity?.type ?? null,
-      hasGoal: Boolean(goal),
-    });
+    const warnings: string[] = [];
+    if (restrictionRules.length === 0 && input.extraRestrictions.length === 0) {
+      warnings.push('No manual restrictions selected. The AI classifier will decide what to block.');
+    }
+    if (input.strictness === 'strict') {
+      warnings.push('Strict mode prevents pausing, shortening, or ending early without an emergency release.');
+    }
+    if (completionMode !== 'fixed_duration') {
+      warnings.push(
+        `Task-completion session: it ends when you report the objective done, and is force-ended at the maximum of ${maxDurationMinutes} minutes.`,
+      );
+    }
+    const extraRestrictionLabels = input.extraRestrictions.map((r) => r.label || r.value);
+    if (extraRestrictionLabels.length > 0) {
+      warnings.push(
+        `${extraRestrictionLabels.length} session-scoped restriction(s) apply until this session ends, then are removed automatically.`,
+      );
+    }
+
+    const now = new Date();
+    const expectedEnd = new Date(now.getTime() + input.durationMinutes * 60 * 1000);
+
+    await this.audit.record(userId, 'session.prepared', { sessionId: session.id });
+
+    const previewRestrictions = [
+      ...restrictionRules.map((r) => ({ kind: r.kind as 'domain' | 'category', value: r.value, label: r.value })),
+      ...input.extraRestrictions.map((r) => ({ kind: r.kind, value: r.value, label: r.label || r.value })),
+    ];
 
     return {
-      session: toSession(session),
+      session: toSessionDto(session),
       preview: {
-        goalTitle: contextTitle,
-        goalDescription: contextDescription,
-        ...(activity ? { activityType: activity.type, activityTitle: activity.title, activityDescription: activity.description } : {}),
+        goalTitle,
+        goalDescription,
+        ...(input.activity ? { activityType: input.activity.type, activityTitle: input.activity.title, activityDescription: input.activity.description } : {}),
         durationMinutes: input.durationMinutes,
         startAt: now.toISOString(),
         expectedEndAt: expectedEnd.toISOString(),
         strictness: input.strictness,
-        restrictions: rules.map((rule) => ({
-          kind: rule.kind === 'category' ? ('category' as const) : ('domain' as const),
-          value: rule.value,
-          label: rule.value,
-        })),
-        warnings: strictWarnings(input.strictness),
+        restrictions: previewRestrictions,
+        warnings,
       },
       serverTime: now.toISOString(),
-    };
-  }
-
-  async start(userId: string, sessionId: string): Promise<StartSessionResponse> {
-    const session = await this.repo.findForUser(userId, sessionId);
-    if (!session) throw AppError.notFound('Session');
-
-    // Idempotent restart: return the already committed policy instead of
-    // creating a second snapshot.
-    if (session.status === 'active') {
-      const snapshot = await this.repo.latestSnapshot(sessionId);
-      if (!snapshot) throw new AppError('SESSION_STATE_INVALID', 'Active session has no signed policy.', 500);
-      return {
-        session: toSession(session),
-        policy: snapshot.policyJson as Record<string, unknown>,
-        signature: snapshot.signature,
-        keyId: snapshot.keyId,
-        serverTime: new Date().toISOString(),
-      };
-    }
-
-    if (session.status !== 'configuring' && session.status !== 'ready') {
-      throw AppError.sessionState(`Session cannot be started from status ${session.status}.`);
-    }
-    if (Date.now() - session.createdAt.getTime() > PREPARE_TTL_MS) {
-      throw new AppError('SESSION_EXPIRED', 'This prepared session expired. Prepare a new session.', 409);
-    }
-
-    const goal = session.goalId ? await this.goals.assertOwned(userId, session.goalId) : null;
-    const activityTitle = session.activityTitle ?? session.goalTitle;
-    const activityDescription = session.activityDescription ?? goal?.description ?? '';
-    const activity = session.activityType
-      ? { type: session.activityType, title: activityTitle, description: activityDescription }
-      : undefined;
-    if (!goal && !activity) throw AppError.sessionState('Session has no activity or goal context.');
-
-    const restrictionIds = (session.restrictionIds as string[]) ?? [];
-    const rules = await this.restrictions.resolveForSession(userId, restrictionIds);
-
-    const now = new Date();
-    const end = new Date(now.getTime() + session.durationMinutes * 60_000);
-    const policy = this.builder.build({
-      sessionId: session.id,
-      userId,
-      deviceId: session.deviceId!,
-      goal: {
-        id: goal?.id ?? session.id,
-        title: activityTitle,
-        description: activityDescription || goal?.description || `Stay focused on ${activityTitle}.`,
-      },
-      ...(activity ? { activity } : {}),
-      startAt: now,
-      endAt: end,
-      strictness: session.strictness as 'normal' | 'strict',
-      policyVersion: 1,
-      restrictions: rules,
-    });
-    const signed = this.signer.signPolicy(policy);
-
-    const started = await this.repo.startWithPolicy(
-      session.id,
-      ['configuring', 'ready'],
-      { startAt: now, scheduledEndAt: end, deviceId: session.deviceId! },
-      { version: 1, policyJson: policy, signature: signed.signature, keyId: signed.keyId },
-    );
-    if (!started) {
-      // Someone else started or cancelled it between read and write.
-      const current = await this.repo.findForUser(userId, sessionId);
-      if (current?.status === 'active') return this.start(userId, sessionId);
-      throw AppError.sessionState('Session state changed before it could be started.');
-    }
-
-    await this.audit.record(userId, 'session.started', {
-      sessionId: session.id,
-      strictness: session.strictness,
-      endAt: end.toISOString(),
-    });
-
-    return {
-      session: toSession(started),
-      policy: policy as unknown as Record<string, unknown>,
-      signature: signed.signature,
-      keyId: signed.keyId,
-      serverTime: now.toISOString(),
-    };
-  }
-
-  async active(userId: string, deviceId?: string): Promise<ActiveSessionResponse> {
-    await this.finalizeExpired(userId);
-    const session = await this.repo.findActive(userId, deviceId);
-    const now = new Date().toISOString();
-    if (!session) return { session: null, policy: null, signature: null, keyId: null, serverTime: now };
-    const snapshot = await this.repo.latestSnapshot(session.id);
-    return {
-      session: toSession(session),
-      policy: (snapshot?.policyJson as Record<string, unknown>) ?? null,
-      signature: snapshot?.signature ?? null,
-      keyId: snapshot?.keyId ?? null,
-      serverTime: now,
     };
   }
 
   /**
-   * Server-authoritative completion. A client cannot end a session early by
-   * reporting an earlier time: the server clock decides.
+   * Start: commit the session, sign the policy, store the snapshot atomically.
+   * Idempotent — starting an already-active session returns the same policy.
    */
-  async complete(userId: string, sessionId: string, input: CompleteSessionRequest): Promise<FocusSession> {
+  async start(userId: string, sessionId: string): Promise<StartSessionResponse> {
     const session = await this.repo.findForUser(userId, sessionId);
     if (!session) throw AppError.notFound('Session');
-    if (session.status === 'completed' || session.status === 'unlocked') return toSession(session);
-    if (session.status !== 'active') {
-      throw AppError.sessionState(`Session cannot be completed from status ${session.status}.`);
-    }
-    if (session.deviceId && session.deviceId !== input.deviceId) {
-      throw AppError.forbidden('This session is bound to a different device.');
-    }
 
-    const now = new Date();
-    if (!session.scheduledEndAt) throw AppError.sessionState('Session has no committed end time.');
-    if (now.getTime() + COMPLETION_TOLERANCE_MS < session.scheduledEndAt.getTime()) {
-      throw AppError.sessionState('The committed end time has not been reached.');
-    }
-
-    const completed = await this.repo.transition(sessionId, ['active'], 'completed', {
-      actualEndAt: now,
-      completedReason: 'elapsed',
-    });
-    if (!completed) throw AppError.sessionState('Session state changed before it could be completed.');
-
-    await this.summaries.recompute(sessionId, 'completed');
-    await this.audit.record(userId, 'session.completed', { sessionId, reason: 'elapsed' });
-    return toSession(completed);
-  }
-
-  async emergencyExit(
-    userId: string,
-    sessionId: string,
-    input: EmergencyExitRequest,
-  ): Promise<EmergencyExitResponse> {
-    const session = await this.repo.findForUser(userId, sessionId);
-    if (!session) throw AppError.notFound('Session');
-    if (session.deviceId !== input.deviceId) {
-      throw AppError.forbidden('This session is bound to a different device.');
-    }
-    if (session.status === 'unlocked') {
-      const existing = await this.repo.findEmergencyRelease(sessionId);
-      if (existing?.signature && existing.payload) {
-        const payload = releasePayloadSchema.parse(existing.payload);
-        return {
-          cooldownSeconds: this.config.EMERGENCY_COOLDOWN_SECONDS,
-          availableAt: existing.availableAt.toISOString(),
-          status: 'released',
-          release: {
-            payload,
-            signature: existing.signature,
-            keyId: existing.keyId ?? this.signer.currentKeyId,
-          },
-          session: toSession(session),
-        };
-      }
-      throw AppError.sessionState('Session is already unlocked.');
-    }
-    if (session.status !== 'active') {
-      throw AppError.sessionState(`Emergency release is not available from status ${session.status}.`);
-    }
-    await this.devices.assertOwned(userId, input.deviceId);
-
-    const now = new Date();
-    let release = await this.repo.findEmergencyRelease(sessionId);
-    if (!release) {
-      const availableAt = new Date(now.getTime() + this.config.EMERGENCY_COOLDOWN_SECONDS * 1000);
-      release = await this.repo.createEmergencyRelease({
-        sessionId,
-        userId,
-        deviceId: input.deviceId,
-        reasonCategory: input.reasonCategory,
-        reason: input.reason,
-        availableAt,
-      });
-      await this.audit.record(userId, 'session.emergency_requested', {
-        sessionId,
-        reasonCategory: input.reasonCategory,
-        availableAt: availableAt.toISOString(),
-      });
-    }
-
-    if (now.getTime() < release.availableAt.getTime()) {
+    if (session.status === 'active') {
+      const snapshot = await this.repo.latestSnapshot(sessionId);
+      if (!snapshot) throw AppError.sessionState('Active session has no policy snapshot.');
+      const now = new Date();
       return {
-        cooldownSeconds: Math.ceil((release.availableAt.getTime() - now.getTime()) / 1000),
-        availableAt: release.availableAt.toISOString(),
-        status: 'cooldown',
-        release: null,
-        session: toSession(session),
+        session: toSessionDto(session),
+        policy: snapshot.policyJson as Record<string, unknown>,
+        signature: snapshot.signature,
+        keyId: snapshot.keyId,
+        serverTime: now.toISOString(),
       };
     }
 
-    const payload = {
-      kind: 'emergency_release' as const,
-      releaseId: release.id,
-      sessionId,
+    if (session.status !== 'configuring') {
+      throw AppError.sessionState(`Session cannot be started from status "${session.status}".`);
+    }
+
+    const goal = session.goalId ? await this.goals.assertOwned(userId, session.goalId) : null;
+    await this.devices.assertOwned(userId, session.deviceId!);
+
+    const restrictionIds = Array.isArray(session.restrictionIds) ? session.restrictionIds as string[] : [];
+    const restrictionRules = restrictionIds.length > 0
+      ? await this.restrictions.resolveForSession(userId, restrictionIds)
+      : [];
+    const extraRestrictions = Array.isArray(session.extraRestrictions)
+      ? (session.extraRestrictions as Array<{ kind: 'domain' | 'category'; value: string; label?: string }>)
+      : [];
+
+    const startAt = new Date();
+    // For task-completion modes the committed end time is the hard cap, so the
+    // policy cannot outlive the maximum the user agreed to.
+    const hardCapMinutes = session.maxDurationMinutes ?? session.durationMinutes;
+    const endAt = new Date(startAt.getTime() + hardCapMinutes * 60 * 1000);
+
+    const policy = this.builder.build({
+      sessionId: session.id,
       userId,
-      deviceId: input.deviceId,
-      issuedAt: now.toISOString(),
-      notBefore: release.availableAt.toISOString(),
-      expiresAt: new Date(now.getTime() + RELEASE_VALIDITY_MS).toISOString(),
-      keyId: this.signer.currentKeyId,
-      nonce: randomNonce(16),
-    };
-    const signed = this.signer.signRelease(payload);
-
-    const unlocked = await this.repo.transition(sessionId, ['active'], 'unlocked', {
-      actualEndAt: now,
-      completedReason: 'emergency_release',
-      emergencyReleased: true,
+      deviceId: session.deviceId!,
+      goal: goal
+        ? { id: goal.id, title: goal.title, description: goal.description ?? '' }
+        : { id: session.goalId ?? session.id, title: session.goalTitle, description: '' },
+      activity: session.activityType
+        ? { type: session.activityType, title: session.activityTitle ?? '', description: session.activityDescription ?? '' }
+        : undefined,
+      startAt,
+      endAt,
+      strictness: session.strictness as 'normal' | 'strict',
+      policyVersion: 1,
+      restrictions: restrictionRules,
+      extraRestrictions,
     });
-    if (!unlocked) throw AppError.sessionState('Session state changed before the release was issued.');
 
-    await this.repo.markEmergencyReleased(release.id, {
-      releasedAt: now,
-      keyId: signed.keyId,
-      signature: signed.signature,
-      payload,
-    });
-    await this.summaries.recompute(sessionId, 'unlocked');
-    await this.audit.record(userId, 'session.emergency_released', {
+    const envelope = this.signer.signPolicy(policy);
+
+    const updated = await this.repo.startWithPolicy(
       sessionId,
-      reasonCategory: input.reasonCategory,
+      ['configuring'],
+      { startAt, scheduledEndAt: endAt, deviceId: session.deviceId! },
+      { version: 1, policyJson: policy, signature: envelope.signature, keyId: envelope.keyId },
+    );
+    if (!updated) throw AppError.sessionState('Session could not be started (concurrent modification).');
+
+    await this.repo.upsertSessionDevice({
+      sessionId: updated.id,
+      deviceId: updated.deviceId!,
+      userId,
+      policyVersion: 1,
+      state: 'pending',
+      enforcementStatus: 'unknown',
     });
+
+    await this.audit.record(userId, 'session.started', { sessionId: updated.id });
+    const now = new Date();
 
     return {
-      cooldownSeconds: 0,
-      availableAt: release.availableAt.toISOString(),
-      status: 'released',
-      release: { payload, signature: signed.signature, keyId: signed.keyId },
-      session: toSession(unlocked),
+      session: toSessionDto(updated),
+      policy: policy as unknown as Record<string, unknown>,
+      signature: envelope.signature,
+      keyId: envelope.keyId,
+      serverTime: now.toISOString(),
+    };
+  }
+
+  /**
+   * Active session for a user (optionally filtered by device).
+   * Auto-finalises expired sessions first.
+   */
+  async active(userId: string, deviceId?: string): Promise<ActiveSessionResponse> {
+    await this.finalizeExpired(userId);
+
+    const session = await this.repo.findActive(userId, deviceId);
+    const now = new Date();
+    if (!session) {
+      return { session: null, policy: null, signature: null, keyId: null, serverTime: now.toISOString() };
+    }
+
+    const snapshot = await this.repo.latestSnapshot(session.id);
+    if (!snapshot) {
+      return { session: toSessionDto(session), policy: null, signature: null, keyId: null, serverTime: now.toISOString() };
+    }
+
+    return {
+      session: toSessionDto(session),
+      policy: snapshot.policyJson as Record<string, unknown>,
+      signature: snapshot.signature,
+      keyId: snapshot.keyId,
+      serverTime: now.toISOString(),
     };
   }
 
   async get(userId: string, sessionId: string): Promise<FocusSession> {
-    await this.finalizeExpired(userId);
     const session = await this.repo.findForUser(userId, sessionId);
     if (!session) throw AppError.notFound('Session');
-    return toSession(session);
+    return session;
   }
 
-  async history(userId: string, limit = 20, cursor?: string): Promise<SessionHistoryResponse> {
-    const decoded = cursor ? decodeCursor(cursor) : undefined;
-    const rows = await this.repo.history(userId, Math.min(limit, 50) + 1, decoded);
-    const hasMore = rows.length > limit;
-    const page = rows.slice(0, limit);
-    const items = await Promise.all(
-      page.map(async (session) => {
-        const summary = await this.summaries.get(session.id);
+  /**
+   * Assert that a session is active and return session + policy (used by classifier).
+   */
+  async assertActive(
+    userId: string,
+    sessionId: string,
+    deviceId: string,
+  ): Promise<{ session: FocusSession; policy: SessionPolicy }> {
+    const session = await this.repo.findForUser(userId, sessionId);
+    if (!session) throw AppError.notFound('Session');
+    if (session.status !== 'active') throw AppError.sessionState(`Session is not active (status: ${session.status}).`);
+
+    const hasDevice = await this.repo.sessionHasDevice(sessionId, deviceId);
+    if (!hasDevice) throw AppError.forbidden('Device is not enrolled in this session.');
+
+    const snapshot = await this.repo.latestSnapshot(sessionId);
+    if (!snapshot) throw AppError.sessionState('Active session has no policy snapshot.');
+
+    return { session, policy: snapshot.policyJson as SessionPolicy };
+  }
+
+  async acknowledge(
+    userId: string,
+    sessionId: string,
+    body: { deviceId: string; policyVersion: number; enforcementStatus: string },
+  ) {
+    const session = await this.repo.findForUser(userId, sessionId);
+    if (!session) throw AppError.notFound('Session');
+    await this.devices.assertOwned(userId, body.deviceId);
+
+    const acked = await this.repo.ackSessionDevice(sessionId, body.deviceId, body.policyVersion, body.enforcementStatus);
+    if (!acked) throw AppError.notFound('Session device');
+
+    return { acknowledged: true, sessionDevice: acked };
+  }
+
+  async sessionDevices(userId: string, sessionId: string) {
+    const session = await this.repo.findForUser(userId, sessionId);
+    if (!session) throw AppError.notFound('Session');
+    const deviceRows = await this.repo.listSessionDevices(sessionId);
+    return { sessionId, devices: deviceRows };
+  }
+
+  async summary(userId: string, sessionId: string) {
+    const session = await this.repo.findForUser(userId, sessionId);
+    if (!session) throw AppError.notFound('Session');
+
+    const existing = await this.summaries.get(sessionId);
+    if (existing) {
+      const topDomains = await this.summaries.topBlockedDomains(sessionId);
+      return { ...existing, topBlockedDomains: topDomains };
+    }
+
+    const result = await this.summaries.recompute(sessionId);
+    if (!result) throw AppError.notFound('Session summary');
+    const topDomains = await this.summaries.topBlockedDomains(sessionId);
+    return { ...result, topBlockedDomains: topDomains };
+  }
+
+  async complete(userId: string, sessionId: string, _body: CompleteSessionRequest) {
+    const session = await this.repo.findForUser(userId, sessionId);
+    if (!session) throw AppError.notFound('Session');
+    if (session.status !== 'active') throw AppError.sessionState(`Session is not active (status: ${session.status}).`);
+
+    const now = new Date();
+    // Server clock decides when completion is allowed; the client cannot end a
+    // fixed session early or a task session before its condition is met.
+    this.assertCompletionAllowed(session, now);
+
+    const reason = (session.completionMode ?? 'fixed_duration') === 'fixed_duration' ? 'elapsed' : 'task_completed';
+    const updated = await this.repo.transition(sessionId, ['active'], 'completed', {
+      actualEndAt: now,
+      completedReason: reason,
+    });
+    if (!updated) throw AppError.sessionState('Session could not be completed.');
+
+    await this.summaries.recompute(sessionId, 'completed');
+    await this.audit.record(userId, 'session.completed', { sessionId });
+
+    return { session: toSessionDto(updated), serverTime: now.toISOString() };
+  }
+
+  /**
+   * Report the study objective done. For task_completion the session ends
+   * immediately; for combined it ends once at least half the committed time
+   * has been served, otherwise the report is recorded and the session keeps
+   * running until the condition is met or the hard cap is reached.
+   */
+  async reportTaskCompletion(userId: string, sessionId: string, body: { deviceId: string }) {
+    const session = await this.repo.findForUser(userId, sessionId);
+    if (!session) throw AppError.notFound('Session');
+    if (session.status !== 'active') throw AppError.sessionState(`Session is not active (status: ${session.status}).`);
+
+    const mode = (session.completionMode ?? 'fixed_duration') as CompletionMode;
+    if (mode === 'fixed_duration') {
+      throw AppError.sessionState('This session ends only at its committed end time.');
+    }
+    await this.devices.assertOwned(userId, body.deviceId);
+
+    const now = new Date();
+    const withTask = await this.repo.setTaskCompletedAt(sessionId, now);
+    if (!withTask) throw AppError.sessionState('Session could not be updated.');
+
+    const eligible = mode === 'task_completion' || this.halfCommittedElapsed(withTask, now);
+    if (!eligible) {
+      await this.audit.record(userId, 'session.task_reported', { sessionId });
+      return {
+        completed: false,
+        session: toSessionDto(withTask),
+        message: 'Objective recorded. This session ends once at least half the committed time has been served.',
+        serverTime: now.toISOString(),
+      };
+    }
+
+    const updated = await this.repo.transition(sessionId, ['active'], 'completed', {
+      actualEndAt: now,
+      completedReason: 'task_completed',
+    });
+    if (!updated) throw AppError.sessionState('Session could not be completed.');
+
+    await this.summaries.recompute(sessionId, 'completed');
+    await this.audit.record(userId, 'session.completed', { sessionId, reason: 'task_completed' });
+
+    return {
+      completed: true,
+      session: toSessionDto(updated),
+      message: 'Objective reported complete. Session ended and restrictions were released.',
+      serverTime: now.toISOString(),
+    };
+  }
+
+  private assertCompletionAllowed(session: FocusSession, now: Date): void {
+    const mode = (session.completionMode ?? 'fixed_duration') as CompletionMode;
+    if (mode === 'fixed_duration') {
+      if (session.scheduledEndAt && now < session.scheduledEndAt) {
+        throw AppError.sessionState('Session has not reached its scheduled end time yet.');
+      }
+      return;
+    }
+    if (!session.taskCompletedAt) {
+      throw AppError.sessionState('Report the objective as done before ending this session.');
+    }
+    if (mode === 'combined' && !this.halfCommittedElapsed(session, now)) {
+      throw AppError.sessionState('Combined sessions require at least half the committed time before they can end.');
+    }
+  }
+
+  private halfCommittedElapsed(session: FocusSession, now: Date): boolean {
+    if (!session.startAt) return true;
+    return now.getTime() - session.startAt.getTime() >= (session.durationMinutes * 60_000) / 2;
+  }
+
+  async emergencyExit(userId: string, sessionId: string, body: EmergencyExitRequest) {
+    const session = await this.repo.findForUser(userId, sessionId);
+    if (!session) throw AppError.notFound('Session');
+    if (session.status !== 'active') throw AppError.sessionState(`Session is not active (status: ${session.status}).`);
+
+    const existing = await this.repo.findEmergencyRelease(sessionId);
+    const now = new Date();
+
+    if (existing?.releasedAt) {
+      return {
+        cooldownSeconds: 0,
+        availableAt: existing.releasedAt.toISOString(),
+        status: 'released' as const,
+        release: existing.payload ? {
+          payload: existing.payload as typeof body & Record<string, unknown>,
+          signature: existing.signature!,
+          keyId: existing.keyId!,
+        } : null,
+        session: toSessionDto(session),
+      };
+    }
+
+    if (existing && now < existing.availableAt) {
+      const remaining = Math.max(0, Math.ceil((existing.availableAt.getTime() - now.getTime()) / 1000));
+      return {
+        cooldownSeconds: remaining,
+        availableAt: existing.availableAt.toISOString(),
+        status: 'cooldown' as const,
+        release: null,
+        session: toSessionDto(session),
+      };
+    }
+
+    if (!existing) {
+      const cooldownSeconds = this.config.EMERGENCY_COOLDOWN_SECONDS;
+      const availableAt = new Date(now.getTime() + cooldownSeconds * 1000);
+
+      await this.repo.createEmergencyRelease({
+        sessionId,
+        userId,
+        deviceId: body.deviceId,
+        reasonCategory: body.reasonCategory,
+        reason: body.reason,
+        availableAt,
+      });
+
+      await this.audit.record(userId, 'session.emergency_requested', { sessionId, reasonCategory: body.reasonCategory });
+
+      if (cooldownSeconds === 0) {
+        // Fall through to issue immediately if cooldown is 0.
+      } else {
         return {
-          id: session.id,
-          goalTitle: session.goalTitle,
-          status: session.status,
-          strictness: session.strictness,
-          durationMinutes: session.durationMinutes,
-          startedAt: session.startAt?.toISOString() ?? null,
-          endedAt: session.actualEndAt?.toISOString() ?? null,
+          cooldownSeconds,
+          availableAt: availableAt.toISOString(),
+          status: 'cooldown' as const,
+          release: null,
+          session: toSessionDto(session),
+        };
+      }
+    }
+
+    // Cooldown has elapsed (or is zero): issue the signed release and unlock.
+    const releaseRecord = existing ?? await this.repo.findEmergencyRelease(sessionId);
+    if (!releaseRecord) throw AppError.sessionState('Emergency release record not found.');
+
+    const issuedAt = new Date();
+    const payload: ReleasePayload = {
+      kind: 'emergency_release',
+      releaseId: randomUUID(),
+      sessionId,
+      userId,
+      deviceId: body.deviceId,
+      issuedAt: issuedAt.toISOString(),
+      notBefore: releaseRecord.availableAt.toISOString(),
+      expiresAt: new Date(issuedAt.getTime() + 300_000).toISOString(), // 5 minutes
+      keyId: this.signer.currentKeyId,
+      nonce: randomNonce(16),
+    };
+
+    const envelope = this.signer.signRelease(payload);
+
+    await this.repo.markEmergencyReleased(releaseRecord.id, {
+      releasedAt: issuedAt,
+      keyId: envelope.keyId,
+      signature: envelope.signature,
+      payload,
+    });
+
+    const updated = await this.repo.transition(sessionId, ['active'], 'unlocked', {
+      actualEndAt: issuedAt,
+      completedReason: 'emergency_release',
+      emergencyReleased: true,
+    });
+    if (!updated) throw AppError.sessionState('Session could not be unlocked after release.');
+
+    await this.summaries.recompute(sessionId, 'unlocked');
+    await this.audit.record(userId, 'session.emergency_released', { sessionId });
+
+    return {
+      cooldownSeconds: 0,
+      availableAt: issuedAt.toISOString(),
+      status: 'released' as const,
+      release: { payload, signature: envelope.signature, keyId: envelope.keyId },
+      session: toSessionDto(updated),
+    };
+  }
+
+  async history(userId: string, limit: number, cursorStr?: string): Promise<SessionHistoryResponse> {
+    let cursor: { createdAt: Date; id: string } | undefined;
+    if (cursorStr) {
+      try {
+        const parts = cursorStr.split('|');
+        cursor = { createdAt: new Date(parts[0]!), id: parts[1]! };
+      } catch {
+        throw AppError.validation('Invalid cursor format.');
+      }
+    }
+
+    const items = await this.repo.history(userId, limit, cursor);
+    const nextCursor =
+      items.length === limit
+        ? `${items[items.length - 1]!.createdAt.toISOString()}|${items[items.length - 1]!.id}`
+        : null;
+
+    // Resolve summaries for items that have them.
+    const historyItems = await Promise.all(
+      items.map(async (s) => {
+        const summary = await this.summaries.get(s.id);
+        return {
+          id: s.id,
+          status: s.status,
+          goalTitle: s.goalTitle,
+          strictness: s.strictness,
+          durationMinutes: s.durationMinutes,
+          startedAt: s.startAt?.toISOString() ?? null,
+          endedAt: s.actualEndAt?.toISOString() ?? null,
           focusedSeconds: summary?.focusedSeconds ?? 0,
           blocks: summary?.blocks ?? 0,
           overrides: summary?.overrides ?? 0,
-          completionStatus:
-            summary?.completionStatus ?? (session.status === 'active' ? 'in_progress' : 'incomplete'),
+          completionStatus: s.emergencyReleased ? 'unlocked' : s.status === 'completed' ? 'completed' : s.status,
         };
       }),
     );
-    const last = page[page.length - 1];
-    return {
-      items,
-      nextCursor: hasMore && last ? encodeCursor(last.createdAt, last.id) : null,
-      weeklyTotals: await this.weeklyTotals(userId),
-    };
-  }
 
-  async summary(userId: string, sessionId: string): Promise<SessionSummary> {
-    const session = await this.repo.findForUser(userId, sessionId);
-    if (!session) throw AppError.notFound('Session');
-    const summary = (await this.summaries.get(sessionId)) ?? (await this.summaries.recompute(sessionId));
-    const release = await this.summaries.latestEmergencyRelease(sessionId);
-    const topBlocked = await this.topBlockedDomains(sessionId);
-    return {
-      sessionId,
-      goalTitle: session.goalTitle,
-      focusedSeconds: summary?.focusedSeconds ?? 0,
-      blocks: summary?.blocks ?? 0,
-      overrides: summary?.overrides ?? 0,
-      uncertain: summary?.uncertain ?? 0,
-      completionStatus:
-        session.status === 'unlocked' ? 'unlocked' : session.status === 'completed' ? 'completed' : 'incomplete',
-      emergencyRelease:
-        release && release.releasedAt
-          ? {
-              reasonCategory: release.reasonCategory,
-              releasedAt: release.releasedAt.toISOString(),
-              cooldownSeconds: Math.round(
-                (release.availableAt.getTime() - release.requestedAt.getTime()) / 1000,
-              ),
-            }
-          : null,
-      behavioural: { decisions: summary?.decisions ?? 0, topBlockedDomains: topBlocked },
-      createdAt: new Date().toISOString(),
-    };
-  }
-
-  /** Used by classification and event ingestion to authorise an active session. */
-  async assertActive(userId: string, sessionId: string, deviceId: string) {
-    const session = await this.repo.findForUser(userId, sessionId);
-    if (!session) throw AppError.notFound('Session');
-    if (session.status !== 'active') {
-      throw new AppError('SESSION_NOT_ACTIVE', 'This focus session is not active.', 409);
-    }
-    if (session.deviceId !== deviceId) {
-      throw AppError.forbidden('This session is bound to a different device.');
-    }
-    const snapshot = await this.repo.latestSnapshot(sessionId);
-    if (!snapshot) throw new AppError('SESSION_STATE_INVALID', 'Active session has no signed policy.', 500);
-    const policy = parsePolicy(snapshot.policyJson);
-    if (!policy) throw new AppError('SESSION_STATE_INVALID', 'Stored policy failed validation.', 500);
-    return { session, policy: policy as SessionPolicy, snapshot };
+    return { items: historyItems, nextCursor, weeklyTotals: [] };
   }
 
   private async finalizeExpired(userId: string): Promise<void> {
-    const expired = await this.repo.findExpiredActive(userId, new Date());
-    for (const session of expired) {
-      const ended = await this.repo.transition(session.id, ['active'], 'completed', {
-        actualEndAt: session.scheduledEndAt ?? new Date(),
+    const now = new Date();
+    const expired = await this.repo.findExpiredActive(userId, now);
+    for (const s of expired) {
+      await this.repo.transition(s.id, ['active'], 'completed', {
+        actualEndAt: now,
         completedReason: 'elapsed',
       });
-      if (!ended) continue;
-      await this.summaries.recompute(session.id, 'completed');
-      await this.audit.record(userId, 'session.auto_completed', { sessionId: session.id });
-      this.logger.log(JSON.stringify({ event: 'session_auto_completed', sessionId: session.id }));
+      await this.summaries.recompute(s.id, 'completed');
+      await this.audit.record(userId, 'session.auto_completed', { sessionId: s.id });
+    }
+
+    // Combined sessions whose objective was reported done and whose minimum
+    // time then elapsed while the dashboard was closed.
+    const reported = await this.repo.findActiveWithTaskCompleted(userId);
+    const expiredIds = new Set(expired.map((s) => s.id));
+    for (const s of reported) {
+      if (expiredIds.has(s.id)) continue;
+      const mode = (s.completionMode ?? 'fixed_duration') as CompletionMode;
+      const eligible = mode === 'task_completion' || this.halfCommittedElapsed(s, now);
+      if (!eligible) continue;
+      const updated = await this.repo.transition(s.id, ['active'], 'completed', {
+        actualEndAt: now,
+        completedReason: 'task_completed',
+      });
+      if (updated) {
+        await this.summaries.recompute(s.id, 'completed');
+        await this.audit.record(userId, 'session.auto_completed', { sessionId: s.id, reason: 'task_completed' });
+      }
     }
   }
-
-  private async topBlockedDomains(sessionId: string): Promise<Array<{ domain: string; count: number }>> {
-    return this.summaries.topBlockedDomains(sessionId);
-  }
-
-  private async weeklyTotals(userId: string): Promise<Array<{ weekStart: string; focusedSeconds: number; sessions: number }>> {
-    const rows = await this.repo.history(userId, 200);
-    const byWeek = new Map<string, { focusedSeconds: number; sessions: number }>();
-    for (const row of rows) {
-      if (!row.startAt) continue;
-      const weekStart = startOfIsoWeek(row.startAt);
-      const key = weekStart.toISOString();
-      const entry = byWeek.get(key) ?? { focusedSeconds: 0, sessions: 0 };
-      entry.sessions += 1;
-      entry.focusedSeconds += computeFocused(row);
-      byWeek.set(key, entry);
-    }
-    return [...byWeek.entries()]
-      .sort((a, b) => (a[0] < b[0] ? 1 : -1))
-      .slice(0, 8)
-      .map(([weekStart, value]) => ({ weekStart, ...value }));
-  }
 }
 
-function computeFocused(row: FocusSessionRow): number {
-  if (!row.startAt) return 0;
-  const end = row.actualEndAt ?? row.scheduledEndAt;
-  if (!end) return 0;
-  return Math.max(0, Math.floor((end.getTime() - row.startAt.getTime()) / 1000));
-}
-
-export function startOfIsoWeek(date: Date): Date {
-  const d = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
-  const day = d.getUTCDay() || 7;
-  d.setUTCDate(d.getUTCDate() - (day - 1));
-  d.setUTCHours(0, 0, 0, 0);
-  return d;
-}
-
-function encodeCursor(createdAt: Date, id: string): string {
-  return Buffer.from(`${createdAt.toISOString()}|${id}`).toString('base64url');
-}
-
-function decodeCursor(cursor: string): { createdAt: Date; id: string } | undefined {
-  try {
-    const [iso, id] = Buffer.from(cursor, 'base64url').toString('utf8').split('|');
-    if (!iso || !id) return undefined;
-    const createdAt = new Date(iso);
-    if (Number.isNaN(createdAt.getTime())) return undefined;
-    return { createdAt, id };
-  } catch {
-    return undefined;
-  }
-}
-
-function strictWarnings(strictness: 'normal' | 'strict'): string[] {
-  if (strictness === 'normal') {
-    return ['Normal mode still blocks your manual restrictions until the session ends.'];
-  }
-  return [
-    'Strict mode cannot be paused, shortened, or edited once committed.',
-    'The only early exit is an emergency release with a stated reason and a cooldown.',
-    'Closing the browser does not end the session; the committed end time is controlled by the server.',
-  ];
-}
-
-export function toSession(row: FocusSessionRow): FocusSession {
+function toSessionDto(session: FocusSession) {
   return {
-    id: row.id,
-    goalId: row.goalId ?? null,
-    goalTitle: row.goalTitle,
-    activityType: (row.activityType as FocusSession['activityType']) ?? null,
-    activityTitle: row.activityTitle ?? null,
-    activityDescription: row.activityDescription ?? null,
-    deviceId: row.deviceId,
-    status: row.status as FocusSession['status'],
-    strictness: row.strictness as FocusSession['strictness'],
-    durationMinutes: row.durationMinutes,
-    startAt: row.startAt?.toISOString() ?? null,
-    scheduledEndAt: row.scheduledEndAt?.toISOString() ?? null,
-    actualEndAt: row.actualEndAt?.toISOString() ?? null,
-    completedReason: (row.completedReason as FocusSession['completedReason']) ?? null,
-    createdAt: row.createdAt.toISOString(),
+    id: session.id,
+    goalId: session.goalId,
+    goalTitle: session.goalTitle,
+    activityType: session.activityType as any,
+    activityTitle: session.activityTitle,
+    activityDescription: session.activityDescription,
+    deviceId: session.deviceId,
+    status: session.status as any,
+    strictness: session.strictness as 'normal' | 'strict',
+    completionMode: (session.completionMode ?? 'fixed_duration') as CompletionMode,
+    maxDurationMinutes: session.maxDurationMinutes ?? null,
+    durationMinutes: session.durationMinutes,
+    startAt: session.startAt?.toISOString() ?? null,
+    scheduledEndAt: session.scheduledEndAt?.toISOString() ?? null,
+    actualEndAt: session.actualEndAt?.toISOString() ?? null,
+    taskCompletedAt: session.taskCompletedAt?.toISOString() ?? null,
+    completedReason: session.completedReason as any,
+    createdAt: session.createdAt.toISOString(),
   };
 }
 
+/**
+ * Returns the ISO-week Monday 00:00:00 UTC for a given date.
+ * Exported so analytics can reuse it without introducing a circular
+ * dependency on the session service itself.
+ */
+export function startOfIsoWeek(date: Date): Date {
+  const d = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  // getUTCDay(): 0=Sun, 1=Mon … 6=Sat; shift to Mon=0
+  const day = (d.getUTCDay() + 6) % 7;
+  d.setUTCDate(d.getUTCDate() - day);
+  return d;
+}

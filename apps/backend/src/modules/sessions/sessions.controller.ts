@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Inject, Param, ParseUUIDPipe, Post, Query, UseInterceptors } from '@nestjs/common';
+﻿import { Body, Controller, Get, HttpCode, Inject, Param, ParseUUIDPipe, Post, Query, UseInterceptors } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import {
@@ -16,6 +16,7 @@ import { IdempotencyInterceptor } from '../../common/idempotency.interceptor';
 import { SessionsService } from './sessions.service';
 
 const deviceQuerySchema = z.object({ deviceId: z.string().uuid().optional() });
+const taskCompletionSchema = z.object({ deviceId: z.string().uuid() });
 const historyQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(50).optional(),
   cursor: z.string().max(200).optional(),
@@ -70,6 +71,23 @@ export class SessionsController {
     return this.sessions.get(user.id, id);
   }
 
+  @Post(':id/ack')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Acknowledge session policy on a device (multi-device sync)' })
+  acknowledge(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body() body: { deviceId: string; policyVersion: number; enforcementStatus: string },
+  ) {
+    return this.sessions.acknowledge(user.id, id, body);
+  }
+
+  @Get(':id/devices')
+  @ApiOperation({ summary: 'List devices enrolled/acknowledged for a session' })
+  sessionDevices(@CurrentUser() user: AuthenticatedUser, @Param('id', new ParseUUIDPipe()) id: string) {
+    return this.sessions.sessionDevices(user.id, id);
+  }
+
   @Get(':id/summary')
   @ApiOperation({ summary: 'Completion summary derived from recorded events' })
   summary(@CurrentUser() user: AuthenticatedUser, @Param('id', new ParseUUIDPipe()) id: string) {
@@ -87,6 +105,17 @@ export class SessionsController {
     return this.sessions.complete(user.id, id, body);
   }
 
+  @Post(':id/task-completion')
+  @HttpCode(200)
+  @ApiOperation({ summary: 'Report the study objective done (task-completion / combined sessions)' })
+  taskCompletion(
+    @CurrentUser() user: AuthenticatedUser,
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Body(new ZodValidationPipe(taskCompletionSchema)) body: { deviceId: string },
+  ) {
+    return this.sessions.reportTaskCompletion(user.id, id, body);
+  }
+
   @Post(':id/emergency-exit')
   @HttpCode(200)
   @UseInterceptors(IdempotencyInterceptor)
@@ -99,3 +128,4 @@ export class SessionsController {
     return this.sessions.emergencyExit(user.id, id, body);
   }
 }
+
