@@ -290,8 +290,8 @@ function sanitizePath(rawUrl: string): string {
 }
 
 /** Maps a provider name to the public decision-source vocabulary. */
-function mapSource(name: 'openai' | 'heuristic' | 'mock'): 'llm' | 'heuristic' | 'fallback' {
-  if (name === 'openai') return 'llm';
+function mapSource(name: 'openai' | 'ollama' | 'heuristic' | 'mock'): 'llm' | 'heuristic' | 'fallback' {
+  if (name === 'openai' || name === 'ollama') return 'llm';
   if (name === 'heuristic') return 'heuristic';
   return 'fallback';
 }

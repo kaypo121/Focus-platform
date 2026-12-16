@@ -128,7 +128,7 @@ export class AnalyticsService {
       select
         count(*)::int as total,
         count(*) filter (where reason_code = 'uncertain')::int as uncertain,
-        count(*) filter (where source in ('openai', 'llm'))::int as llm,
+        count(*) filter (where source in ('openai', 'ollama', 'llm'))::int as llm,
         coalesce(avg(latency_ms), 0) as avg_latency
       from classification_results
       where user_id = ${userId} and created_at >= ${from.toISOString()} and created_at < ${to.toISOString()}

@@ -33,7 +33,7 @@ export type ClassifierResult = {
 };
 
 export interface ClassifierProvider {
-  readonly name: 'openai' | 'heuristic' | 'mock';
+  readonly name: 'openai' | 'ollama' | 'heuristic' | 'mock';
   /** True when the provider makes a paid network call (budget applies). */
   readonly usesLlm: boolean;
   modelVersion: string;

@@ -127,6 +127,14 @@ export default function StudyPage() {
       maxDurationMinutes >= durationMinutes &&
       maxDurationMinutes <= MAX_DURATION_MINUTES);
 
+  const recommendedPool = useMemo(() => {
+    const pool = new Map<string, RecommendedRestriction>();
+    for (const r of understanding?.recommendedRestrictions ?? []) pool.set(`${r.kind}:${r.value}`, r);
+    for (const r of strategy?.recommendedRestrictions ?? []) pool.set(`${r.kind}:${r.value}`, r);
+    return [...pool.values()];
+  }, [understanding, strategy]);
+
+  // All hooks must run before any early return (React hook order).
   if (!authed) return <AuthLoading />;
 
   function setDuration(value: number) { setDurationMinutes(value); setCustomDuration(String(value)); if (value > maxDurationMinutes) setMaxDurationMinutes(value); }
@@ -232,12 +240,6 @@ export default function StudyPage() {
     setError('');
   }
 
-  const recommendedPool = useMemo(() => {
-    const pool = new Map<string, RecommendedRestriction>();
-    for (const r of understanding?.recommendedRestrictions ?? []) pool.set(`${r.kind}:${r.value}`, r);
-    for (const r of strategy?.recommendedRestrictions ?? []) pool.set(`${r.kind}:${r.value}`, r);
-    return [...pool.values()];
-  }, [understanding, strategy]);
 
   function buildExtraRestrictions(): SessionRestriction[] {
     const chosen = aiRestrictions.filter((r) =>

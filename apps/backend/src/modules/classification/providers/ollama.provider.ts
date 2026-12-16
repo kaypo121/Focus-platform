@@ -30,7 +30,7 @@ import { buildUserPrompt, SYSTEM_PROMPT } from './classifier.prompt';
  */
 @Injectable()
 export class OllamaClassifierProvider implements ClassifierProvider {
-  readonly name = 'openai' as const; // maps to 'llm' source in public records
+  readonly name = 'ollama' as const; // public records report source 'llm'
   readonly usesLlm = true;
   readonly modelVersion: string;
 
@@ -96,7 +96,12 @@ export class OllamaClassifierProvider implements ClassifierProvider {
       throw new ClassifierInvalidOutputError('Ollama message content is not valid JSON');
     }
 
-    const validated = classifierOutputSchema.safeParse(parsed);
+    // We own modelVersion; small models often omit or mangle it.
+    const withVersion =
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? { ...(parsed as Record<string, unknown>), modelVersion: this.modelVersion }
+        : parsed;
+    const validated = classifierOutputSchema.safeParse(withVersion);
     if (!validated.success) {
       throw new ClassifierInvalidOutputError(
         `Ollama output failed schema validation: ${validated.error.issues[0]?.message ?? 'unknown'}`,

@@ -167,8 +167,9 @@ Focus-platform/
 ```bash
 # 1. Environment
 cp .env.example .env
-# Edit secrets if you like, then generate a real signing keypair.
-# This writes apps/backend/.env, apps/extension/.env and updates the root .env.
+# Generate the Ed25519 signing keypair AND the JWT/refresh secrets (the template
+# placeholders are not valid). This writes apps/backend/.env, apps/extension/.env
+# and updates the root .env. Existing real secrets are never overwritten.
 pnpm keys:generate --write
 
 # 2. Install dependencies and start PostgreSQL
@@ -200,6 +201,17 @@ pnpm --filter @focusguard/extension build
 In Chrome/Edge: `chrome://extensions` → **Developer mode** → **Load unpacked** → choose `apps/extension/dist`.
 
 Sign in inside the extension popup with the same account, then start a session either from the popup or from **Start session** in the dashboard. The extension adopts a session committed from the web on its next wake, popup open, or minute heartbeat.
+
+---
+
+## Production deployment and web install
+
+1. **Database.** Provision managed PostgreSQL (Neon works). Set `DATABASE_URL`.
+2. **Secrets.** Run `pnpm keys:generate` (without `--write`) to print a signing keypair, and generate `JWT_ACCESS_SECRET` and `REFRESH_TOKEN_PEPPER` with `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"`. Store them in the host's secret store, never in the repository.
+3. **Backend image.** `docker build -f apps/backend/Dockerfile -t focusguard-api .` Set `NODE_ENV=production`, `CORS_ORIGINS` (the dashboard origin plus `chrome-extension://*`), `API_PUBLIC_URL` and `WEB_PUBLIC_URL`. The container does not migrate on start: run `pnpm db:migrate` (or `docker run --rm <image> pnpm --filter @focusguard/backend db:migrate`) as a release step. `GET /api/v1/health` is the readiness probe.
+4. **AI provider.** Set `CLASSIFIER_PROVIDER` (`openai` needs `CLASSIFIER_API_KEY`; production boot fails without it), `CLASSIFIER_MODEL`, `CLASSIFIER_BASE_URL`, and the budget variables. With no provider reachable the product still enforces manual rules and treats pages as uncertain (allowed with a prompt).
+5. **Dashboard image.** `docker build -f apps/web/Dockerfile --build-arg NEXT_PUBLIC_BACKEND_URL=https://api.example.com -t focusguard-web .` The backend URL is fixed at build time.
+6. **Extension.** Set `VITE_API_BASE_URL` (your public API URL) and `VITE_POLICY_PUBLIC_KEYS` (`{"<keyId>":"<publicKeyHex>"}`) in `apps/extension/.env`, then `pnpm --filter @focusguard/extension build`. Zip the *contents* of `apps/extension/dist` for the Chrome Web Store, or share the folder for "Load unpacked". Keep the extension's public keys in step with the backend signing key (key rotation: keep the previous public key in the keyring).
 
 ---
 

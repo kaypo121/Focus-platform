@@ -69,19 +69,21 @@ export class OpenAiClassifierProvider implements ClassifierProvider {
       throw new ClassifierInvalidOutputError('Provider returned non-JSON content');
     }
 
-    const validated = classifierOutputSchema.safeParse(parsed);
+    // We own modelVersion; small models often omit or mangle it.
+    const withVersion =
+      parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+        ? { ...(parsed as Record<string, unknown>), modelVersion: this.modelVersion }
+        : parsed;
+    const validated = classifierOutputSchema.safeParse(withVersion);
     if (!validated.success) {
       throw new ClassifierInvalidOutputError('Provider output failed schema validation');
-    }
-    if (validated.data.modelVersion !== this.modelVersion) {
-      // The model is not allowed to claim a different version than configured.
-      throw new ClassifierInvalidOutputError('Provider reported an unexpected model version');
     }
 
     const promptTokens = payload.usage?.prompt_tokens ?? 0;
     const completionTokens = payload.usage?.completion_tokens ?? 0;
     return {
-      output: validated.data,
+      // The model is not allowed to claim a different version than configured: we set it.
+      output: { ...validated.data, modelVersion: this.modelVersion },
       usage: {
         promptTokens,
         completionTokens,

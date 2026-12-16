@@ -73,10 +73,21 @@ extText = /^VITE_POLICY_PUBLIC_KEYS=.*$/m.test(extText)
 writeFileSync(extEnv, extText, 'utf8');
 console.log(`updated ${extEnv}`);
 
-upsert(join(root, '.env'), {
+// Auth secrets: only replace the template placeholder, never overwrite a real secret
+// (rotating them would invalidate every issued token).
+const rootEnv = join(root, '.env');
+const rootText = existsSync(rootEnv) ? readFileSync(rootEnv, 'utf8') : '';
+const authSecrets = {};
+for (const key of ['JWT_ACCESS_SECRET', 'REFRESH_TOKEN_PEPPER']) {
+  const current = rootText.match(new RegExp(`^${key}=(.*)$`, 'm'))?.[1] ?? '';
+  if (current.length < 32 || current.startsWith('replace-with')) authSecrets[key] = randomBytes(48).toString('hex');
+}
+
+upsert(rootEnv, {
   POLICY_SIGNING_KEY_ID: values.POLICY_SIGNING_KEY_ID,
   POLICY_SIGNING_PRIVATE_KEY: values.POLICY_SIGNING_PRIVATE_KEY,
   POLICY_SIGNING_PUBLIC_KEY: values.POLICY_SIGNING_PUBLIC_KEY,
+  ...authSecrets,
 });
 
 console.log('\nPublic key (bundle into extension):', publicHex);

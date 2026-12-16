@@ -92,6 +92,12 @@ export function loadConfig(): AppConfig {
     throw new Error('POLICY_SIGNING_KEY_ID and POLICY_PREVIOUS_SIGNING_KEY_ID must differ');
   }
 
+  // A production deploy that selects the hosted provider without a key would
+  // silently degrade every page to "uncertain"; fail at boot instead.
+  if (env.NODE_ENV === 'production' && env.CLASSIFIER_PROVIDER === 'openai' && !env.CLASSIFIER_API_KEY) {
+    throw new Error('CLASSIFIER_API_KEY is required when CLASSIFIER_PROVIDER=openai in production');
+  }
+
   return {
     ...env,
     corsOrigins: env.CORS_ORIGINS.split(',')
