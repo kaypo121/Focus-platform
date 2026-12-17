@@ -2,10 +2,11 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import type { ActiveSessionResponse, AnalyticsSummaryResponse, Device, SessionHistoryResponse } from '@focusguard/contracts';
+import type { ActiveSessionResponse, AnalyticsHistoryResponse, AnalyticsSummaryResponse, Device, SessionHistoryResponse } from '@focusguard/contracts';
 import { apiRequest } from '@/lib/api';
 import { useRequireAuth, AuthLoading } from '@/lib/require-auth';
-import { Countdown } from '@/components/countdown';
+import { SessionDial } from '@/components/countdown';
+import { DayDots, Meter, Ring, RingsArt, WeekBars } from '@/components/visuals';
 
 export default function DashboardPage() {
   const authed = useRequireAuth();
@@ -13,6 +14,7 @@ export default function DashboardPage() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [summary, setSummary] = useState<AnalyticsSummaryResponse | null>(null);
   const [history, setHistory] = useState<SessionHistoryResponse | null>(null);
+  const [trend, setTrend] = useState<AnalyticsHistoryResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -20,12 +22,14 @@ export default function DashboardPage() {
     setLoading(true);
     setError('');
     try {
-      const [a, d, s, h] = await Promise.all([
+      const [a, d, s, h, t] = await Promise.all([
         apiRequest<ActiveSessionResponse>('/sessions/active'),
         apiRequest<{ devices: Device[] }>('/devices'),
         apiRequest<AnalyticsSummaryResponse>('/analytics/summary'),
         apiRequest<SessionHistoryResponse>('/sessions/history', { query: { limit: 5 } }),
+        apiRequest<AnalyticsHistoryResponse>('/analytics/history'),
       ]);
+      setTrend(t);
       setActive(a);
       setDevices(d.devices);
       setSummary(s);
@@ -46,6 +50,9 @@ export default function DashboardPage() {
   const session = active?.session ?? null;
   const extension = devices.find((d) => d.type === 'chrome_extension' || d.type === 'edge_extension');
   const current = summary?.current;
+  const weeks = [...(trend?.weeks ?? [])]
+    .reverse()
+    .map((w) => ({ label: new Date(w.weekStart).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }), value: w.focusedSeconds }));
 
   return (
     <div className="stack">
@@ -61,31 +68,35 @@ export default function DashboardPage() {
 
       {error && <p className="error-text">{error}</p>}
 
-      {/* Active session */}
-      <div className="card">
+      {/* Active session hero */}
+      <div className="card hero">
+        <RingsArt />
         {session ? (
-          <div className="grid grid-2">
+          <div className="hero-body">
+            <SessionDial endAt={session.scheduledEndAt} durationMinutes={session.durationMinutes} />
             <div>
-              <p className="label faint small">Current goal</p>
-              <h2>{session.goalTitle}</h2>
+              <p className="faint small">Current goal</p>
+              <h2 className="hero-title">{session.goalTitle}</h2>
               <div className="row" style={{ gap: 8 }}>
                 <span className={`pill ${session.strictness === 'strict' ? 'strict' : ''}`}>{session.strictness}</span>
                 <span className="pill ok">{session.status}</span>
               </div>
-            </div>
-            <div>
-              <p className="label faint small">Remaining</p>
-              <Countdown endAt={session.scheduledEndAt} />
-              <p className="hint">Ends {session.scheduledEndAt ? new Date(session.scheduledEndAt).toLocaleTimeString() : '—'}</p>
+              <p className="hint">Ends at {session.scheduledEndAt ? new Date(session.scheduledEndAt).toLocaleTimeString() : '—'}</p>
             </div>
           </div>
         ) : (
-          <div className="empty">
-            <p>No active focus session.</p>
-            <p className="hint">Define a goal, commit to a duration, and let the extension protect your focus.</p>
-            <Link href="/sessions/new" className="button primary sm mt">
-              Start a session
-            </Link>
+          <div className="hero-body">
+            <Ring value={0} size={200} stroke={14}>
+              <div className="dial-time">Ready</div>
+              <div className="dial-sub">no session</div>
+            </Ring>
+            <div>
+              <h2 className="hero-title">Pick one thing to work on.</h2>
+              <p className="muted">Set a goal and a duration. The extension blocks pages that do not serve it.</p>
+              <Link href="/sessions/new" className="button primary mt">
+                Start a session
+              </Link>
+            </div>
           </div>
         )}
       </div>
@@ -104,14 +115,24 @@ export default function DashboardPage() {
         <div className="card stat">
           <span className="label">Focused this week</span>
           <span className="value">{formatDuration(current?.focusedSeconds ?? 0)}</span>
-          <span className="hint">Behavioural indicator</span>
+          <Meter value={weeklyGoalProgress(current?.focusedSeconds ?? 0)} tone="secondary" />
+          <span className="hint">of a 10h reference. Behavioural indicator.</span>
         </div>
         <div className="card stat">
           <span className="label">Sessions completed</span>
           <span className="value">{current?.sessionsCompleted ?? 0}</span>
-          <span className="hint">{summary?.activeDays ?? 0} active days</span>
+          <DayDots active={summary?.activeDays ?? 0} />
+          <span className="hint">{summary?.activeDays ?? 0} of 7 days active</span>
         </div>
       </div>
+
+      {/* Weekly trend */}
+      {weeks.length > 0 && (
+        <div className="card">
+          <h2>Focused time by week</h2>
+          <WeekBars data={weeks} />
+        </div>
+      )}
 
       {/* Recent sessions */}
       <div className="card">
@@ -148,10 +169,12 @@ export default function DashboardPage() {
             <div className="stat">
               <span className="label">Uncertain rate</span>
               <span className="value">{pct(summary.classifier.uncertainRate)}</span>
+              <Meter value={summary.classifier.uncertainRate} tone="warn" />
             </div>
             <div className="stat">
               <span className="label">Override rate</span>
               <span className="value">{pct(summary.classifier.overrideRate)}</span>
+              <Meter value={summary.classifier.overrideRate} tone="secondary" />
             </div>
             <div className="stat">
               <span className="label">Avg latency</span>
@@ -176,6 +199,10 @@ function formatDuration(seconds: number): string {
   const m = Math.floor((seconds % 3600) / 60);
   if (h > 0) return `${h}h ${m}m`;
   return `${m}m`;
+}
+
+function weeklyGoalProgress(seconds: number): number {
+  return seconds / (10 * 3600);
 }
 
 function pct(value: number): string {

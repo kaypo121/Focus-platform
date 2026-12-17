@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
+import { Logo, RingsArt } from '@/components/visuals';
 import { useAuth } from '@/lib/auth';
 import { ApiError } from '@/lib/api';
 
@@ -32,6 +33,14 @@ export default function RegisterPage() {
 
   return (
     <div className="auth-wrap">
+      <aside className="auth-art" aria-hidden="true">
+        <RingsArt />
+        <div className="auth-art-copy">
+          <Logo size={34} />
+          <h2>Say what you are working on. We guard the rest.</h2>
+          <p>FocusGuard blocks pages that do not serve your goal, and lets the ones that do through.</p>
+        </div>
+      </aside>
       <div className="card auth-card">
         <h1>Create your account</h1>
         <p className="sub">Start protecting your focus in under two minutes.</p>

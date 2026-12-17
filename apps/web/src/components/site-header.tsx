@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/auth';
+import { Logo } from '@/components/visuals';
 
 const NAV = [
   { href: '/', label: 'Dashboard' },
@@ -26,7 +27,7 @@ export function SiteHeader() {
     <header className="topnav">
       <div className="container topnav-inner">
         <Link href="/" className="brand">
-          <span className="logo" aria-hidden="true" />
+          <Logo size={26} />
           FocusGuard
         </Link>
         {!loading && user && (
@@ -43,7 +44,7 @@ export function SiteHeader() {
             <span className="spinner" aria-label="Loading" />
           ) : user ? (
             <>
-              <span className="muted small">{user.email}</span>
+              <span className="avatar" title={user.email} aria-label={user.email}>{user.email.slice(0, 1).toUpperCase()}</span>
               <button
                 className="button ghost sm"
                 type="button"

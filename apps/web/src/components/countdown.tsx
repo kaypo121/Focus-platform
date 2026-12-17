@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import { Ring } from '@/components/visuals';
 
 /**
  * Live countdown derived from the committed end time, not a resettable local
@@ -19,6 +20,24 @@ export function Countdown({ endAt, className = '' }: { endAt: string | null; cla
 
   const text = format(remaining);
   return <div className={`countdown ${remaining <= 60 ? 'ending' : ''} ${className}`.trim()}>{text}</div>;
+}
+
+/** Countdown inside a progress ring that fills as the committed duration elapses. */
+export function SessionDial({ endAt, durationMinutes }: { endAt: string | null; durationMinutes: number }) {
+  const [remaining, setRemaining] = useState<number>(() => compute(endAt));
+  useEffect(() => {
+    setRemaining(compute(endAt));
+    if (!endAt) return;
+    const id = window.setInterval(() => setRemaining(compute(endAt)), 1000);
+    return () => window.clearInterval(id);
+  }, [endAt]);
+  const total = Math.max(1, durationMinutes * 60);
+  return (
+    <Ring value={1 - remaining / total} size={200} stroke={14} tone={remaining <= 60 ? 'warn' : 'primary'} label={`${format(remaining)} remaining`}>
+      <div className="dial-time">{format(remaining)}</div>
+      <div className="dial-sub">remaining</div>
+    </Ring>
+  );
 }
 
 function compute(endAt: string | null): number {
