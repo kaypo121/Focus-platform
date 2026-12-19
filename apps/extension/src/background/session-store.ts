@@ -150,9 +150,10 @@ let lastAdoptAttempt = 0;
  * locally. Used when a session is started from the web dashboard. Failures are
  * silent: no session simply means there is nothing to enforce.
  */
-export async function adoptServerSession(): Promise<boolean> {
-  if (Date.now() - lastAdoptAttempt < 15_000) return false;
-  lastAdoptAttempt = Date.now();
+export async function adoptServerSession(options?: { force?: boolean }): Promise<boolean> {
+  const now = Date.now();
+  if (!options?.force && now - lastAdoptAttempt < 15_000) return false;
+  lastAdoptAttempt = now;
 
   const auth = await isAuthenticated();
   if (!auth) return false;
@@ -168,10 +169,27 @@ export async function adoptServerSession(): Promise<boolean> {
       !active.signature ||
       !active.keyId
     ) {
+      // The server has no active session for this device. Drop any stale local
+      // session/rules so a later session is adopted cleanly.
+      if (!active.session) {
+        await clearActiveSession();
+        await clearAllRules();
+        await setItem(STORAGE_KEYS.enforcementStatus, {
+          status: 'unknown',
+          rulesInstalled: 0,
+          policyVerified: false,
+          permissionsOk: true,
+          activeSessionId: null,
+          updatedAt: new Date().toISOString(),
+        });
+      }
       return false;
     }
     const parsed = parsePolicy(active.policy);
-    if (!parsed) return false;
+    if (!parsed) {
+      console.warn('[focusguard] active session policy failed local parse');
+      return false;
+    }
 
     // The response carries the server clock; adopt it before verification.
     await reconcileWithServer(active.serverTime);
@@ -191,9 +209,13 @@ export async function adoptServerSession(): Promise<boolean> {
       userId: auth.userId,
       deviceId: auth.deviceId,
     });
+    if (!committed.ok) {
+      console.warn('[focusguard] active session policy verification failed', committed.reason);
+    }
     return committed.ok;
-  } catch {
+  } catch (error) {
     // Offline or signed out: nothing to adopt.
+    console.warn('[focusguard] session adoption skipped', (error as Error).message);
     return false;
   }
 }

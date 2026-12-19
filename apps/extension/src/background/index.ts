@@ -308,6 +308,7 @@ function detectBrowserVersion(): string | undefined {
  * forwards credentials over the internal message channel.
  */
 async function handleSignIn(input: { email: string; password: string }): Promise<{ email: string }> {
+  console.info('[focusguard] sign-in requested');
   const authResponse = await apiRequest<AuthResponse>('/auth/login', {
     method: 'POST',
     anonymous: true,
@@ -339,9 +340,11 @@ async function handleSignIn(input: { email: string; password: string }): Promise
         ...(browserVersion ? { browserVersion } : {}),
       },
     });
+    console.info('[focusguard] device registered for signed-in user');
   } catch (error) {
     // Do not leave a half-signed-in state where the device is unknown.
     await clearAuth();
+    console.warn('[focusguard] device registration failed; auth cleared', (error as Error).message);
     throw error;
   }
 
@@ -349,20 +352,48 @@ async function handleSignIn(input: { email: string; password: string }): Promise
 }
 
 async function buildEnforcementView(): Promise<EnforcementView> {
+  const auth = await isAuthenticated();
   let session = await loadActiveSession();
-  if (!session) {
-    // Pick up a session committed from the web dashboard immediately.
-    await adoptServerSession();
+  if (auth) {
+    // Always reconcile with the server on popup open, even when a local
+    // session exists. A stale local session (e.g. one started before a
+    // restriction was selected) would otherwise keep its old policy/rules and
+    // never pick up the current signed policy.
+    const adopted = await adoptServerSession({ force: true });
     session = await loadActiveSession();
-    if (session) await scheduleSessionEnd(session);
+    if (session) {
+      console.info(
+        '[focusguard] reconciled active session from server',
+        session.sessionId,
+        adopted ? '(updated)' : '(unchanged)',
+      );
+      await scheduleSessionEnd(session);
+    }
+  } else if (session) {
+    // Re-arm the end alarm on popup open in case the worker was restarted.
+    await scheduleSessionEnd(session);
   }
+
   const snapshot = await currentEnforcementSnapshot();
   const { now } = await trustedNow();
   const pending = await pendingEventCount();
   const remainingSeconds = session ? Math.max(0, Math.floor((Date.parse(session.scheduledEndAt) - now.getTime()) / 1000)) : 0;
+
+  let status = snapshot.status;
+  let reason = snapshot.reason;
+  // Reflect a verified active policy as ok so the popup does not stay "Unknown"
+  // after a successful session start/adoption when no heartbeat has run yet.
+  if (session && snapshot.policyVerified && status === 'unknown') {
+    status = 'ok';
+  }
+  if (!session && !auth) {
+    status = 'unknown';
+    reason = undefined;
+  }
+
   return {
-    status: snapshot.status,
-    reason: snapshot.reason,
+    status,
+    reason,
     activeSessionId: session?.sessionId ?? null,
     goalTitle: session?.goalTitle ?? null,
     strictness: session?.strictness ?? null,
@@ -617,11 +648,17 @@ async function dispatch(request: WorkerRequest, sender: chrome.runtime.MessageSe
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!isWorkerRequest(message)) return false;
+  const type = (message as { type?: string }).type ?? 'unknown';
+  console.info('[focusguard] message received', type);
   dispatch(message, sender)
-    .then((data) => sendResponse({ ok: true, data } satisfies WorkerResponse))
+    .then((data) => {
+      console.info('[focusguard] message handled', type);
+      sendResponse({ ok: true, data } satisfies WorkerResponse);
+    })
     .catch((error: unknown) => {
       const code = error instanceof ApiError ? error.code : 'INTERNAL_ERROR';
       const text = error instanceof Error ? error.message : 'Unexpected error';
+      console.warn('[focusguard] message failed', type, code, text);
       sendResponse({ ok: false, error: { code, message: text } } satisfies WorkerResponse);
     });
   return true; // async
@@ -688,3 +725,4 @@ void (async () => {
   const session = await loadActiveSession();
   if (session) await scheduleSessionEnd(session);
 })();
+

@@ -102,6 +102,9 @@ export default function StudyPage() {
       ]);
       setObjectives(o.objectives);
       setRestrictions(r.restrictions);
+      // Saved restrictions are the user's standing blocks, so include them in
+      // every study session by default. They can still be deselected in step 3.
+      setSelectedRuleIds(r.restrictions.map((restriction) => restriction.id));
       setDevices(d.devices);
     } catch (err) {
       setError((err as Error).message);

@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
@@ -16,6 +16,7 @@
     </header>
 
     <main id="app">
+      <p id="globalMsg" class="muted status-line" role="status" aria-live="polite">Connectingâ€¦</p>
       <!-- Signed-out view -->
       <section id="signedOut" class="view" hidden>
         <p class="muted">Sign in with your FocusGuard account to start a focus session.</p>
@@ -35,7 +36,7 @@
       <!-- Active session view -->
       <section id="activeView" class="view" hidden>
         <p class="label">Current goal</p>
-        <h2 id="activeGoal" class="goal-title">—</h2>
+        <h2 id="activeGoal" class="goal-title">â€”</h2>
         <div class="countdown" id="countdown" aria-live="polite">--:--</div>
         <p class="muted" id="activeMeta"></p>
         <div class="protection" id="protection"></div>
@@ -102,3 +103,4 @@
     <script type="module" src="popup.js"></script>
   </body>
 </html>
+

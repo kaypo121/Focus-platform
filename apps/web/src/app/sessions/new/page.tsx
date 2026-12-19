@@ -68,6 +68,9 @@ export default function NewSessionPage() {
       ]);
       setGoals(g.goals);
       setRestrictions(r.restrictions);
+      // Saved restrictions are the user's standing blocks, so include them in
+      // every session by default. They can still be deselected in step 3.
+      setSelected(r.restrictions.map((restriction) => restriction.id));
       setDevices(d.devices);
     } catch (err) {
       setError((err as Error).message);

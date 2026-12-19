@@ -70,8 +70,9 @@ const common = {
 const entries = [
   { in: 'src/background/index.ts', out: 'background' },
   { in: 'src/content/index.ts', out: 'content' },
-  { in: 'src/popup/popup.ts', out: 'popup' },
-  { in: 'src/block/block.ts', out: 'block' },
+  // Emit next to the HTML files copied into dist/popup and dist/block.
+  { in: 'src/popup/popup.ts', out: 'popup/popup' },
+  { in: 'src/block/block.ts', out: 'block/block' },
 ];
 
 async function run() {

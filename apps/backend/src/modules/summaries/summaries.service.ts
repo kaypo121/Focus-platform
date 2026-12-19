@@ -82,16 +82,6 @@ export class SummariesService {
     };
   }
 
-  async latestEmergencyRelease(sessionId: string) {
-    const [row] = await this.db
-      .select()
-      .from(emergencyReleases)
-      .where(eq(emergencyReleases.sessionId, sessionId))
-      .orderBy(desc(emergencyReleases.requestedAt))
-      .limit(1);
-    return row;
-  }
-
   /** Behavioural indicator for the session summary: most blocked hosts. */
   async topBlockedDomains(sessionId: string, limit = 5): Promise<Array<{ domain: string; count: number }>> {
     const rows = await this.db.execute(sql`
@@ -108,6 +98,21 @@ export class SummariesService {
       domain: row.domain,
       count: Number(row.count),
     }));
+  }
+
+  async latestEmergencyRelease(sessionId: string) {
+    const [row] = await this.db
+      .select({
+        reasonCategory: emergencyReleases.reasonCategory,
+        requestedAt: emergencyReleases.requestedAt,
+        availableAt: emergencyReleases.availableAt,
+        releasedAt: emergencyReleases.releasedAt,
+      })
+      .from(emergencyReleases)
+      .where(eq(emergencyReleases.sessionId, sessionId))
+      .orderBy(desc(emergencyReleases.requestedAt))
+      .limit(1);
+    return row ?? null;
   }
 }
 

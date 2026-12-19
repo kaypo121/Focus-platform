@@ -312,16 +312,37 @@ export class SessionsService {
     const session = await this.repo.findForUser(userId, sessionId);
     if (!session) throw AppError.notFound('Session');
 
-    const existing = await this.summaries.get(sessionId);
-    if (existing) {
-      const topDomains = await this.summaries.topBlockedDomains(sessionId);
-      return { ...existing, topBlockedDomains: topDomains };
-    }
+    const existing = (await this.summaries.get(sessionId)) ?? (await this.summaries.recompute(sessionId));
+    if (!existing) throw AppError.notFound('Session summary');
 
-    const result = await this.summaries.recompute(sessionId);
-    if (!result) throw AppError.notFound('Session summary');
-    const topDomains = await this.summaries.topBlockedDomains(sessionId);
-    return { ...result, topBlockedDomains: topDomains };
+    const topBlockedDomains = await this.summaries.topBlockedDomains(sessionId);
+    const emergency = await this.summaries.latestEmergencyRelease(sessionId);
+    const emergencyRelease = emergency?.releasedAt
+      ? {
+          reasonCategory: emergency.reasonCategory,
+          releasedAt: emergency.releasedAt.toISOString(),
+          cooldownSeconds: Math.max(
+            0,
+            Math.floor((emergency.availableAt.getTime() - emergency.requestedAt.getTime()) / 1000),
+          ),
+        }
+      : null;
+
+    return {
+      sessionId,
+      goalTitle: session.goalTitle,
+      focusedSeconds: existing.focusedSeconds,
+      blocks: existing.blocks,
+      overrides: existing.overrides,
+      uncertain: existing.uncertain,
+      completionStatus: existing.completionStatus as 'completed' | 'unlocked' | 'incomplete',
+      emergencyRelease,
+      behavioural: {
+        decisions: existing.decisions,
+        topBlockedDomains,
+      },
+      createdAt: session.createdAt.toISOString(),
+    };
   }
 
   async complete(userId: string, sessionId: string, _body: CompleteSessionRequest) {

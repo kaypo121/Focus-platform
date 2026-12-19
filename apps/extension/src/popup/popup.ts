@@ -1,4 +1,4 @@
-import type { Goal, Restriction } from '@focusguard/contracts';
+﻿import type { Goal, Restriction } from '@focusguard/contracts';
 import { apiRequest } from '../shared/api';
 import type { PopupState, WorkerRequest, WorkerResponse } from '../shared/messages';
 
@@ -12,6 +12,7 @@ import type { PopupState, WorkerRequest, WorkerResponse } from '../shared/messag
  */
 
 type SelectedRestriction = { id: string; label: string };
+type View = 'signedOut' | 'activeView' | 'createView';
 
 const el = <T extends HTMLElement>(id: string): T => {
   const node = document.getElementById(id);
@@ -19,9 +20,31 @@ const el = <T extends HTMLElement>(id: string): T => {
   return node as T;
 };
 
+function setGlobal(message: string, tone: 'muted' | 'error' | 'ok' = 'muted'): void {
+  const node = el<HTMLParagraphElement>('globalMsg');
+  node.textContent = message;
+  node.className = `status-line ${tone === 'error' ? 'error-text' : tone === 'ok' ? '' : 'muted'}`;
+}
+
+function describeWorkerError(error: unknown): string {
+  const message = error instanceof Error ? error.message : 'Unexpected error';
+  if (/Receiving end does not exist|Could not establish connection/i.test(message)) {
+    return 'Service worker communication failed. Reload the extension in chrome://extensions and reopen this popup.';
+  }
+  return message;
+}
+
 async function callWorker<T>(message: WorkerRequest): Promise<T> {
-  const response = (await chrome.runtime.sendMessage(message)) as WorkerResponse;
-  if (!response.ok) throw new Error(response.error.message);
+  let response: WorkerResponse | undefined;
+  try {
+    response = (await chrome.runtime.sendMessage(message)) as WorkerResponse | undefined;
+  } catch (error) {
+    throw new Error(describeWorkerError(error));
+  }
+  if (!response) {
+    throw new Error('Service worker communication failed. Reload the extension in chrome://extensions and reopen this popup.');
+  }
+  if (!response.ok) throw new Error(response.error.message || 'Service worker request failed.');
   return response.data as T;
 }
 
@@ -34,7 +57,7 @@ function setStatusPill(status: string): void {
   pill.className = `pill pill-${status}`;
 }
 
-function show(view: 'signedOut' | 'activeView' | 'createView'): void {
+function show(view: View): void {
   el('signedOut').hidden = view !== 'signedOut';
   el('activeView').hidden = view !== 'activeView';
   el('createView').hidden = view !== 'createView';
@@ -87,6 +110,7 @@ async function loadCreateData(): Promise<void> {
     goalSelect.appendChild(option);
     el<HTMLButtonElement>('startBtn').disabled = true;
   } else {
+    el<HTMLButtonElement>('startBtn').disabled = false;
     for (const goal of goals.goals) {
       const option = document.createElement('option');
       option.value = goal.id;
@@ -124,13 +148,32 @@ async function loadCreateData(): Promise<void> {
   }
 }
 
+function renderSessionState(state: PopupState): void {
+  if (state.activeSessionId) {
+    setGlobal(`Session synchronized. ${state.goalTitle ?? 'Focus session'} is active.`);
+    return;
+  }
+  setGlobal(`Authenticated as ${state.email ?? 'user'}. No active session for this device.`);
+}
+
 async function refresh(): Promise<void> {
-  const state = await callWorker<PopupState>({ type: 'getPopupState' });
+  setGlobal('Connecting to backend…');
+  let state: PopupState;
+  try {
+    state = await callWorker<PopupState>({ type: 'getPopupState' });
+  } catch (error) {
+    setStatusPill('unknown');
+    show('signedOut');
+    setGlobal(describeWorkerError(error), 'error');
+    return;
+  }
+
   setStatusPill(state.status);
   el('pendingEvents').textContent = state.pendingEvents > 0 ? `${state.pendingEvents} events queued` : '';
 
   if (!state.authenticated) {
     show('signedOut');
+    setGlobal('Not authenticated. Sign in to connect this extension to FocusGuard.');
     return;
   }
 
@@ -140,11 +183,17 @@ async function refresh(): Promise<void> {
     el('activeMeta').textContent = `${state.strictness === 'strict' ? 'Strict' : 'Normal'} mode · ends ${state.scheduledEndAt ? new Date(state.scheduledEndAt).toLocaleTimeString() : '—'}`;
     renderProtection(state);
     startCountdown(state.remainingSeconds);
+    renderSessionState(state);
     return;
   }
 
   show('createView');
-  await loadCreateData();
+  try {
+    await loadCreateData();
+    renderSessionState(state);
+  } catch (error) {
+    setGlobal(`Authenticated, but could not load session data: ${describeWorkerError(error)}`, 'error');
+  }
 }
 
 async function onStart(): Promise<void> {
@@ -159,6 +208,7 @@ async function onStart(): Promise<void> {
   }
   btn.disabled = true;
   msg.textContent = 'Starting…';
+  setGlobal('Starting focus session…');
   try {
     await callWorker({
       type: 'startSession',
@@ -167,9 +217,11 @@ async function onStart(): Promise<void> {
       strictness,
       restrictionIds: selectedRestrictions.map((r) => r.id),
     });
+    msg.textContent = 'Session started.';
     await refresh();
   } catch (error) {
-    msg.textContent = (error as Error).message;
+    msg.textContent = describeWorkerError(error);
+    setGlobal(msg.textContent, 'error');
     btn.disabled = false;
   }
 }
@@ -180,13 +232,17 @@ async function onSignIn(): Promise<void> {
   const msg = el<HTMLParagraphElement>('signInMsg');
   const btn = el<HTMLButtonElement>('signInBtn');
   msg.textContent = 'Signing in…';
+  setGlobal('Connecting to backend and signing in…');
   btn.disabled = true;
   try {
     await callWorker<{ email: string }>({ type: 'signIn', email, password });
+    msg.textContent = 'Signed in. Registering this device and syncing session state…';
+    setGlobal('Authentication successful. Device registration complete. Syncing session state…');
     el<HTMLFormElement>('signInForm').reset();
     await refresh();
   } catch (error) {
-    msg.textContent = (error as Error).message;
+    msg.textContent = describeWorkerError(error);
+    setGlobal(msg.textContent, 'error');
     btn.disabled = false;
   }
 }
@@ -217,7 +273,7 @@ async function onEmergency(): Promise<void> {
       await refresh();
     }
   } catch (error) {
-    msg.textContent = (error as Error).message;
+    msg.textContent = describeWorkerError(error);
     btn.disabled = false;
   }
 }
@@ -245,6 +301,7 @@ void (async () => {
   try {
     await refresh();
   } catch (error) {
-    el('createMsg').textContent = (error as Error).message;
+    show('signedOut');
+    setGlobal(describeWorkerError(error), 'error');
   }
 })();
