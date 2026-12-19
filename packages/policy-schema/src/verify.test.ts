@@ -3,7 +3,7 @@ import { buildTestPolicy, TEST_DEVICE_ID, TEST_SESSION_ID, TEST_USER_ID } from '
 import { canonicalJson } from './canonical';
 import { derivePublicKey, generateSigningKey, signPayload, verifyPayloadSignature } from './sign';
 import { verifySignedPolicy, verifySignedRelease } from './verify';
-import { POLICY_SCHEMA_VERSION } from './policy';
+import { POLICY_SCHEMA_VERSION, activeBreak, nextBreakBoundary } from './policy';
 
 const key = generateSigningKey();
 const keyring = { [key.keyId]: key.publicKeyHex };
@@ -183,5 +183,63 @@ describe('verifySignedRelease', () => {
     });
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.code).toBe('session_mismatch');
+  });
+});
+
+describe('planned breaks in a signed policy (ADR-0015)', () => {
+  const now = new Date('2026-03-01T09:30:00.000Z');
+  const expectations = { now, keyring, userId: TEST_USER_ID, deviceId: TEST_DEVICE_ID, sessionId: TEST_SESSION_ID };
+  const window = { startAt: '2026-03-01T09:25:00.000Z', endAt: '2026-03-01T09:35:00.000Z' };
+
+  it('verifies a policy that carries breaks', () => {
+    expect(verifySignedPolicy(signed({ breaks: [window] }), expectations).ok).toBe(true);
+  });
+
+  it('rejects a policy whose break window was edited after signing', () => {
+    const envelope = signed({ breaks: [window] });
+    const edited = { ...envelope, payload: { ...envelope.payload, breaks: [{ ...window, endAt: '2026-03-01T09:59:00.000Z' }] } };
+    const result = verifySignedPolicy(edited, expectations);
+    expect(result.ok).toBe(false);
+  });
+
+  it('rejects a break added to a policy that had none', () => {
+    const envelope = signed();
+    const edited = { ...envelope, payload: { ...envelope.payload, breaks: [window] } };
+    expect(verifySignedPolicy(edited, expectations).ok).toBe(false);
+  });
+
+  it('keeps a policy without breaks identical to one signed before breaks existed', () => {
+    expect('breaks' in signed().payload).toBe(false);
+  });
+});
+
+describe('activeBreak and nextBreakBoundary', () => {
+  const policy = {
+    breaks: [
+      { startAt: '2026-03-01T09:25:00.000Z', endAt: '2026-03-01T09:35:00.000Z' },
+      { startAt: '2026-03-01T09:55:00.000Z', endAt: '2026-03-01T10:05:00.000Z' },
+    ],
+  };
+  const at = (hhmm: string) => new Date(`2026-03-01T${hhmm}:00.000Z`);
+
+  it('is half-open: inside at the start, outside at the end', () => {
+    expect(activeBreak(policy, at('09:25'))).not.toBeNull();
+    expect(activeBreak(policy, at('09:34'))).not.toBeNull();
+    expect(activeBreak(policy, at('09:35'))).toBeNull();
+    expect(activeBreak(policy, at('09:24'))).toBeNull();
+    expect(activeBreak({}, at('09:30'))).toBeNull();
+  });
+
+  it('reports the next flip', () => {
+    expect(nextBreakBoundary(policy, at('09:00'))).toEqual({ kind: 'break_start', at: policy.breaks[0]!.startAt });
+    expect(nextBreakBoundary(policy, at('09:30'))).toEqual({ kind: 'break_end', at: policy.breaks[0]!.endAt });
+    expect(nextBreakBoundary(policy, at('09:40'))).toEqual({ kind: 'break_start', at: policy.breaks[1]!.startAt });
+    expect(nextBreakBoundary(policy, at('10:06'))).toBeNull();
+  });
+
+  it('ignores malformed windows instead of enforcing them', () => {
+    const broken = { breaks: [{ startAt: 'nope', endAt: '2026-03-01T09:35:00.000Z' }, { startAt: '2026-03-01T09:40:00.000Z', endAt: '2026-03-01T09:30:00.000Z' }] };
+    expect(activeBreak(broken, at('09:30'))).toBeNull();
+    expect(nextBreakBoundary(broken, at('09:00'))).toBeNull();
   });
 });

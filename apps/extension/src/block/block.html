@@ -1,35 +1,43 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Blocked by FocusGuard</title>
+    <title>Set aside for now</title>
+    <link rel="stylesheet" href="../fonts/fonts.css" />
     <link rel="stylesheet" href="block.css" />
   </head>
   <body>
-    <main class="card" role="alert">
-      <div class="icon" aria-hidden="true">â– </div>
-      <h1 id="heading">This page is blocked</h1>
-      <p class="reason" id="reason">It is not relevant to your current goal.</p>
-
-      <div class="goal">
-        <p class="label">Your goal</p>
-        <p class="goal-title" id="goalTitle">â€”</p>
-        <p class="goal-desc" id="goalDesc"></p>
+    <main class="pause" id="pause">
+      <div class="ring" id="ring" role="img" aria-label="Session progress">
+        <svg viewBox="0 0 200 200" aria-hidden="true">
+          <circle class="ring-track" cx="100" cy="100" r="88" />
+          <circle class="ring-arc" id="ringArc" cx="100" cy="100" r="88" transform="rotate(-90 100 100)" />
+        </svg>
+        <div class="ring-center">
+          <span class="time-left" id="timeLeft"></span>
+          <span class="time-sub" id="timeSub"></span>
+        </div>
       </div>
 
-      <p class="source" id="source"></p>
+      <section class="copy">
+        <p class="lead" id="lead">You set this time aside for</p>
+        <h1 id="goalTitle">your goal</h1>
+        <p class="reason" id="reason"></p>
+        <p class="why" id="why" hidden></p>
 
-      <div class="actions">
-        <button id="overrideBtn" class="button primary" type="button" hidden>This page is relevant</button>
-        <button id="feedbackBtn" class="button ghost" type="button">Report wrong decision</button>
-      </div>
-      <p class="feedback" id="feedbackMsg" hidden>Thanks â€” your feedback will improve future decisions.</p>
-      <p class="manual-note" id="manualNote" hidden>
-        This site is on your manual block list. It stays blocked for the rest of this session, even if it looks relevant.
-      </p>
+        <div class="actions">
+          <button id="backBtn" class="button primary" type="button">Back to work</button>
+          <button id="overrideBtn" class="button quiet" type="button" hidden>This is part of my goal</button>
+        </div>
+
+        <p class="note" id="note"></p>
+        <p class="fine" id="fine">
+          <button id="feedbackBtn" class="link" type="button">Wrong call? Tell us</button>
+          <span id="feedbackMsg" role="status" hidden>Thanks. Noted for next time.</span>
+        </p>
+      </section>
     </main>
     <script type="module" src="block.js"></script>
   </body>
 </html>
-

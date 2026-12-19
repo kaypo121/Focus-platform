@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import type {
+  BreakPlan,
   CompletionMode,
   Device,
   GoalPriority,
@@ -22,6 +23,7 @@ import type {
   StudyUnderstandingResponse,
 } from '@focusguard/contracts';
 import {
+  BREAK_PRESETS,
   CATEGORY_LABELS,
   COMPLETION_MODE_DESCRIPTIONS,
   COMPLETION_MODE_LABELS,
@@ -29,8 +31,10 @@ import {
   GOAL_PRIORITIES,
   MAX_DURATION_MINUTES,
   MIN_DURATION_MINUTES,
+  breakPlanLabel,
 } from '@focusguard/contracts';
 import { apiRequest, ApiError } from '@/lib/api';
+import { strictnessLabel } from '@/lib/labels';
 import { useRequireAuth, AuthLoading } from '@/lib/require-auth';
 
 const PRESET_DURATIONS = [30, 60, 120, 180, 240];
@@ -83,6 +87,7 @@ export default function StudyPage() {
   const [completionMode, setCompletionMode] = useState<CompletionMode>('fixed_duration');
   const [maxDurationMinutes, setMaxDurationMinutes] = useState(60);
   const [strictness, setStrictness] = useState<'normal' | 'strict'>('strict');
+  const [breakPlan, setBreakPlan] = useState<BreakPlan | null>(null);
   const [saveObjective, setSaveObjective] = useState(true);
   const [selectedRuleIds, setSelectedRuleIds] = useState<string[]>([]);
   const [aiRestrictions, setAiRestrictions] = useState<RecommendedRestriction[]>([]);
@@ -272,6 +277,7 @@ export default function StudyPage() {
         strictness,
         restrictionIds: selectedRuleIds,
         extraRestrictions: buildExtraRestrictions(),
+        breakPlan,
         deviceId: extension.id,
       };
       const response = await apiRequest<PrepareStudySessionResponse>('/study/sessions/prepare', {
@@ -516,9 +522,23 @@ export default function StudyPage() {
             <div className="field">
               <label htmlFor="strictness">Mode</label>
               <select id="strictness" value={strictness} onChange={(e) => setStrictness(e.target.value as 'normal' | 'strict')}>
-                <option value="strict">Strict - cannot pause, shorten, or edit after commit</option>
-                <option value="normal">Normal - manual restrictions still apply</option>
+                <option value="strict">Strict - no pausing or shortening once you start</option>
+                <option value="normal">Normal - your blocked sites stay closed until the end</option>
               </select>
+            </div>
+            <div className="field">
+              <label>Breaks</label>
+              <div className="chips" role="radiogroup" aria-label="Breaks">
+                {[null, ...BREAK_PRESETS].map((plan) => {
+                  const on = (plan?.focusMinutes ?? 0) === (breakPlan?.focusMinutes ?? 0);
+                  return (
+                    <button key={plan?.focusMinutes ?? 'none'} type="button" className={`chip ${on ? 'selected' : ''}`} aria-pressed={on} onClick={() => setBreakPlan(plan)}>
+                      {breakPlanLabel(plan)}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="hint small">Chosen now and fixed once you start. Your blocked sites open during a break and close again by themselves.</p>
             </div>
 
             <div>
@@ -606,7 +626,8 @@ export default function StudyPage() {
               </div>
               <div>
                 <p className="label faint small">Session</p>
-                <p className="small">{preview.session.durationMinutes} minutes · <span className="pill strict">{preview.session.strictness}</span></p>
+                <p className="small">{preview.session.durationMinutes} minutes · <span className="pill strict">{strictnessLabel(preview.session.strictness)}</span></p>
+                <p className="hint small">{breakPlanLabel(preview.session.breakPlan)}</p>
                 <p className="small">{COMPLETION_MODE_LABELS[preview.session.completionMode]}{preview.session.maxDurationMinutes ? ` · capped at ${preview.session.maxDurationMinutes} min` : ''}</p>
                 <p className="hint">Prepared {new Date(preview.session.createdAt).toLocaleTimeString()}. The server controls the end time.</p>
               </div>
@@ -626,15 +647,15 @@ export default function StudyPage() {
               <strong>Before you commit</strong>
               <ul className="muted small">{preview.warnings.map((w) => <li key={w}>{w}</li>)}</ul>
               <ul className="muted small">
-                <li>Strict sessions cannot be paused, shortened, or edited after commit.</li>
-                <li>Your manual restrictions always take priority — the AI cannot reopen a site you block.</li>
-                <li>Restrictions are released automatically when the session’s completion condition is met.</li>
+                <li>Strict sessions cannot be paused or shortened once you start. If something real comes up you can still stop, with a reason and a short wait.</li>
+                <li>Sites you chose to block stay closed. The AI never reopens them.</li>
+                <li>Everything opens again by itself when the session’s completion condition is met.</li>
               </ul>
             </div>
             {error && <p className="error-text">{error}</p>}
             <div className="row">
               <button className="button ghost" type="button" onClick={() => setStep(3)} disabled={busy}>Back</button>
-              <button className="button primary" type="button" onClick={() => void commit()} disabled={busy}>{busy ? 'Committing...' : 'Commit and start'}</button>
+              <button className="button primary" type="button" onClick={() => void commit()} disabled={busy}>{busy ? 'Starting...' : 'Start session'}</button>
             </div>
           </div>
         )}

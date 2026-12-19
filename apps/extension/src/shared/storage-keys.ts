@@ -29,6 +29,14 @@ export const STORAGE_KEYS = {
   preferences: 'preferences',
   /** Monotonic counter used to detect rollback of the local clock. */
   lastTickAt: 'lastTickAt',
+  /** Summary of the last session that ended here, for the popup's finish moment. */
+  lastFinished: 'lastFinished',
+  /** Count of pages set aside in the active session. */
+  sessionStats: 'sessionStats',
+  /** Whether the active session is on a planned break, so each boundary is handled once. */
+  breakState: 'breakState',
+  /** Sites already asked about ("is this part of your goal?") in the active session. */
+  uncertainAsked: 'uncertainAsked',
 } as const;
 
 export type StorageKey = (typeof STORAGE_KEYS)[keyof typeof STORAGE_KEYS];

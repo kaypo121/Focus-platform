@@ -83,6 +83,8 @@ export const sessionSummarySchema = z.object({
     decisions: z.number().int(),
     topBlockedDomains: z.array(z.object({ domain: z.string(), count: z.number().int() })).max(5),
   }),
+  /** Each override the user made, oldest first, for review after the session (PRD FR-O4). */
+  overrideLog: z.array(z.object({ domain: z.string(), at: z.string() })).max(200),
   createdAt: z.string(),
 });
 export type SessionSummary = z.infer<typeof sessionSummarySchema>;

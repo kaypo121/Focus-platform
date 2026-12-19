@@ -154,13 +154,24 @@ describe('FocusGuard API journey', () => {
       occurredAt: new Date().toISOString(),
       payload: { decision: 'block', reasonCode: 'ai_irrelevant', domain: 'youtube.com', confidence: 0.9 },
     };
-    const batch = await api.post('/api/v1/activity/batch').set(headers).send({ events: [event] }).expect(200);
-    expect(batch.body.accepted).toBe(1);
+    const override = {
+      id: crypto.randomUUID(),
+      sessionId: preview.session.id,
+      deviceId: account.deviceId,
+      type: 'override_used',
+      occurredAt: new Date().toISOString(),
+      payload: { domain: 'youtube.com' },
+    };
+    const batch = await api.post('/api/v1/activity/batch').set(headers).send({ events: [event, override] }).expect(200);
+    expect(batch.body.accepted).toBe(2);
     const duplicate = await api.post('/api/v1/activity/batch').set(headers).send({ events: [event] }).expect(200);
     expect(duplicate.body.duplicates).toBe(1);
 
     const summary = await api.get(`/api/v1/sessions/${preview.session.id}/summary`).set(headers).expect(200);
     expect(summary.body.blocks).toBe(1);
+    // Overrides can be reviewed after the session (PRD FR-O4).
+    expect(summary.body.overrides).toBe(1);
+    expect(summary.body.overrideLog).toEqual([{ domain: 'youtube.com', at: override.occurredAt }]);
 
     // Active session carries the same signed policy.
     const active = await api
@@ -267,5 +278,84 @@ describe('FocusGuard API journey', () => {
       .post('/api/v1/auth/login')
       .send({ email: alice.email, password: 'Integration-Password-2026' })
       .expect(401);
+  });
+
+  it('builds planned breaks into the signed policy (ADR-0015)', async () => {
+    const account = await register();
+    const headers = await auth(account);
+    const goal = await api
+      .post('/api/v1/goals')
+      .set(headers)
+      .send({ title: 'Revise chemistry', description: 'Revise organic chemistry for the final exam next week.' })
+      .expect(201);
+    const device = await api
+      .post('/api/v1/devices/register')
+      .set(headers)
+      .send({ type: 'chrome_extension', name: 'Break Chrome' })
+      .expect(201);
+    account.deviceId = device.body.id;
+
+    // A plan that does not fit the session shape is refused.
+    await api
+      .post('/api/v1/sessions/prepare')
+      .set(headers)
+      .send({ goalId: goal.body.id, durationMinutes: 90, strictness: 'strict', restrictionIds: [], deviceId: device.body.id, breakPlan: { focusMinutes: 5, breakMinutes: 60 } })
+      .expect(400);
+
+    const prepared = await api
+      .post('/api/v1/sessions/prepare')
+      .set(headers)
+      .send({ goalId: goal.body.id, durationMinutes: 90, strictness: 'strict', restrictionIds: [], deviceId: device.body.id, breakPlan: { focusMinutes: 25, breakMinutes: 5 } })
+      .expect(201);
+    expect(prepared.body.session.breakPlan).toEqual({ focusMinutes: 25, breakMinutes: 5 });
+    expect(prepared.body.preview.warnings.join(' ')).toMatch(/2 planned breaks of 5 minutes/);
+
+    const started = await api.post(`/api/v1/sessions/${prepared.body.session.id}/start`).set(headers).send({}).expect(200);
+    const body = started.body as StartSessionResponse;
+    const breaks = (body.policy as { breaks?: Array<{ startAt: string; endAt: string }> }).breaks ?? [];
+    expect(breaks).toHaveLength(2);
+    const startMs = Date.parse(body.policy.startAt as string);
+    expect(Date.parse(breaks[0]!.startAt) - startMs).toBe(25 * 60_000);
+    expect(Date.parse(breaks[0]!.endAt) - Date.parse(breaks[0]!.startAt)).toBe(5 * 60_000);
+    expect(Date.parse(breaks[1]!.startAt) - startMs).toBe(55 * 60_000);
+
+    // The windows are covered by the signature: moving one must not verify.
+    const { derivePublicKey } = await import('@focusguard/policy-schema');
+    const { loadConfig } = await import('./config/env');
+    const publicKey = derivePublicKey(loadConfig().signingPrivateKey);
+    expect(verifyPayloadSignature(body.policy, body.signature, publicKey)).toBe(true);
+    const moved = { ...body.policy, breaks: [{ ...breaks[0]!, endAt: breaks[1]!.endAt }, breaks[1]] };
+    expect(verifyPayloadSignature(moved, body.signature, publicKey)).toBe(false);
+
+    // The same server-built policy reaches the extension through the active-session call.
+    const active = await api.get('/api/v1/sessions/active').query({ deviceId: device.body.id }).set(headers).expect(200);
+    expect((active.body as ActiveSessionResponse).policy).toEqual(body.policy);
+
+    await api
+      .post(`/api/v1/sessions/${prepared.body.session.id}/emergency-exit`)
+      .set(headers)
+      .send({ deviceId: device.body.id, reasonCategory: 'other', reason: 'Test cleanup release.' })
+      .expect(200);
+
+    // A session without a plan carries no breaks field at all.
+    const plain = await api
+      .post('/api/v1/sessions/prepare')
+      .set(headers)
+      .send({ goalId: goal.body.id, durationMinutes: 90, strictness: 'normal', restrictionIds: [], deviceId: device.body.id })
+      .expect(201);
+    expect(plain.body.session.breakPlan ?? null).toBeNull();
+    const plainStarted = await api.post(`/api/v1/sessions/${plain.body.session.id}/start`).set(headers).send({}).expect(200);
+    expect('breaks' in (plainStarted.body as StartSessionResponse).policy).toBe(false);
+
+    await api
+      .post(`/api/v1/sessions/${plain.body.session.id}/emergency-exit`)
+      .set(headers)
+      .send({ deviceId: device.body.id, reasonCategory: 'other', reason: 'Test cleanup release.' })
+      .expect(200);
+    await api
+      .delete('/api/v1/account')
+      .set(headers)
+      .send({ password: 'Integration-Password-2026', confirmation: 'DELETE' })
+      .expect(204);
   });
 });

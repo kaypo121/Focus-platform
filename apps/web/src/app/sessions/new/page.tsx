@@ -13,8 +13,16 @@ import type {
   Restriction,
   StartSessionResponse,
 } from '@focusguard/contracts';
-import { CATEGORY_LABELS, MAX_DURATION_MINUTES, MIN_DURATION_MINUTES } from '@focusguard/contracts';
+import {
+  BREAK_PRESETS,
+  CATEGORY_LABELS,
+  MAX_DURATION_MINUTES,
+  MIN_DURATION_MINUTES,
+  breakPlanLabel,
+  type BreakPlan,
+} from '@focusguard/contracts';
 import { apiRequest, ApiError } from '@/lib/api';
+import { strictnessLabel } from '@/lib/labels';
 import { useRequireAuth, AuthLoading } from '@/lib/require-auth';
 
 const DURATIONS = [15, 25, 30, 45, 50, 60, 90, 120];
@@ -54,6 +62,7 @@ export default function NewSessionPage() {
   const [durationMinutes, setDurationMinutes] = useState(50);
   const [customDuration, setCustomDuration] = useState('50');
   const [strictness, setStrictness] = useState<'normal' | 'strict'>('strict');
+  const [breakPlan, setBreakPlan] = useState<BreakPlan | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [preview, setPreview] = useState<PrepareSessionResponse | null>(null);
 
@@ -139,6 +148,7 @@ export default function NewSessionPage() {
         restrictionIds: selected,
         extraRestrictions: [],
         completionMode: 'fixed_duration',
+        breakPlan,
         deviceId: extension.id,
       };
       const response = await apiRequest<PrepareSessionResponse>('/sessions/prepare', {
@@ -190,9 +200,9 @@ export default function NewSessionPage() {
       <div className="row between">
         <div>
           <h1>Start a focus session</h1>
-          <p className="muted">Choose an activity, commit to a duration, and protect your focus until the end.</p>
+          <p className="muted">Pick what you are working on and for how long. You set the rules now, and everything opens again by itself at the end.</p>
         </div>
-        <span className="pill">{`Step ${step} of 4`}</span>
+        <span className="pill" style={{ textTransform: 'none' }}>{`Step ${step} of 4`}</span>
       </div>
 
       {error && <p className="error-text">{error}</p>}
@@ -249,7 +259,7 @@ export default function NewSessionPage() {
 
         {step === 2 && (
           <div className="stack">
-            <h2>How long and how strict?</h2>
+            <h2>How long, and how firm?</h2>
             <div className="field">
               <label>Duration</label>
               <div className="chips">
@@ -267,19 +277,33 @@ export default function NewSessionPage() {
               <label htmlFor="strictness">Mode</label>
               <select id="strictness" value={strictness} onChange={(e) => setStrictness(e.target.value as 'normal' | 'strict')}>
                 <option value="normal">Normal - manual blocks still apply</option>
-                <option value="strict">Strict - cannot pause, shorten, or edit</option>
+                <option value="strict">Strict - no pausing or shortening once you start</option>
               </select>
+            </div>
+            <div className="field">
+              <label>Breaks</label>
+              <div className="chips" role="radiogroup" aria-label="Breaks">
+                {[null, ...BREAK_PRESETS].map((plan) => {
+                  const on = (plan?.focusMinutes ?? 0) === (breakPlan?.focusMinutes ?? 0);
+                  return (
+                    <button key={plan?.focusMinutes ?? 'none'} type="button" className={`chip ${on ? 'selected' : ''}`} aria-pressed={on} onClick={() => setBreakPlan(plan)}>
+                      {breakPlanLabel(plan)}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="hint small">Chosen now and fixed once you start. Your blocked sites open during a break and close again by themselves.</p>
             </div>
             {strictness === 'strict' ? (
               <div className="card">
-                <strong>Strict mode commitment</strong>
+                <strong>What strict means</strong>
                 <ul className="muted small">
-                  <li>No pause, shorten, or session edits after commit.</li>
-                  <li>The server controls the end time; closing the browser does not end the session.</li>
-                  <li>The only early exit is a signed emergency release with a stated reason and cooldown.</li>
+                  <li>Once you start there is no pausing or shortening. That is what makes it hold when your willpower dips.</li>
+                  <li>Closing the browser does not end the session, and the end time cannot be moved.</li>
+                  <li>If something real comes up you can still stop: give a reason and wait a short while.</li>
                 </ul>
               </div>
-            ) : <p className="hint">Normal mode still blocks your manual restrictions until the committed end time.</p>}
+            ) : <p className="hint">Normal still keeps your blocked sites closed until the end time.</p>}
             <div className="row">
               <button className="button ghost" type="button" onClick={() => setStep(1)}>Back</button>
               <button className="button primary" type="button" disabled={!durationValid} onClick={() => setStep(3)}>Continue</button>
@@ -289,8 +313,8 @@ export default function NewSessionPage() {
 
         {step === 3 && (
           <div className="stack">
-            <h2>What should be blocked?</h2>
-            <p className="hint">Manual restrictions always take priority. AI cannot reopen a site you block here.</p>
+            <h2>What should stay closed?</h2>
+            <p className="hint">Sites you choose here stay closed for the session, and the AI never reopens them. Everything else is judged against what you are working on.</p>
             {restrictions.length === 0 ? (
               <div className="empty">
                 <p>No saved restrictions.</p>
@@ -329,7 +353,8 @@ export default function NewSessionPage() {
               </div>
               <div>
                 <p className="label faint small">Session</p>
-                <p className="small">{preview.preview.durationMinutes} minutes • <span className="pill strict">{preview.preview.strictness}</span></p>
+                <p className="small">{preview.preview.durationMinutes} minutes • <span className="pill strict">{strictnessLabel(preview.preview.strictness)}</span></p>
+                <p className="hint small">{breakPlanLabel(preview.session.breakPlan)}</p>
                 <p className="hint">Starts {new Date(preview.preview.startAt).toLocaleTimeString()} • ends {new Date(preview.preview.expectedEndAt).toLocaleTimeString()}</p>
               </div>
             </div>
@@ -346,7 +371,7 @@ export default function NewSessionPage() {
             {error && <p className="error-text">{error}</p>}
             <div className="row">
               <button className="button ghost" type="button" onClick={() => setStep(3)} disabled={busy}>Back</button>
-              <button className="button primary" type="button" onClick={() => void commit()} disabled={busy}>{busy ? 'Committing...' : 'Commit and start'}</button>
+              <button className="button primary" type="button" onClick={() => void commit()} disabled={busy}>{busy ? 'Starting...' : 'Start session'}</button>
             </div>
           </div>
         )}

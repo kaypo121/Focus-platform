@@ -42,6 +42,8 @@ export const CONFIG = {
   sessionEndAlarm: 'focusguard-session-end',
   /** Alarm name for the periodic maintenance tick. */
   maintenanceAlarm: 'focusguard-maintenance',
+  /** Alarm name for the next planned-break boundary (a break starting or ending). */
+  breakAlarm: 'focusguard-break',
   /** Maximum events queued locally before oldest are dropped. */
   maxQueuedEvents: 5_000,
   /** Clock skew tolerance when reconciling server time (ms). */

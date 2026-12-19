@@ -142,6 +142,8 @@ export const focusSessions = pgTable('focus_sessions', {
   restrictionIds: jsonb('restriction_ids').notNull().default([]),
   /** Session-scoped restriction values (e.g. AI-recommended). Expire with the session. */
   extraRestrictions: jsonb('extra_restrictions').notNull().default([]),
+  /** Break plan chosen before commit (ADR-0015). The windows live in the signed policy. */
+  breakPlan: jsonb('break_plan'),
   startAt: timestamp('start_at', { withTimezone: true }),
   scheduledEndAt: timestamp('scheduled_end_at', { withTimezone: true }),
   actualEndAt: timestamp('actual_end_at', { withTimezone: true }),

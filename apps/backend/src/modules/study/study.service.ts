@@ -126,6 +126,7 @@ export class StudyService {
       extraRestrictions: input.extraRestrictions,
       completionMode: input.completionMode,
       maxDurationMinutes: input.maxDurationMinutes,
+      breakPlan: input.breakPlan ?? null,
       deviceId: input.deviceId,
     };
 

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { GOAL_PRIORITIES } from './goals';
 import { RESTRICTION_CATEGORIES } from './categories';
+import { breakPlanSchema } from './breaks';
 import {
   COMPLETION_MODES,
   COMPLETION_MODE_LABELS,
@@ -208,6 +209,8 @@ export const prepareStudySessionRequestSchema = z
     restrictionIds: z.array(z.string().uuid()).max(100).optional().default([]),
     /** AI-recommended restrictions the user chose to apply to this session. */
     extraRestrictions: z.array(sessionRestrictionSchema).max(50).optional().default([]),
+    /** Breaks chosen before the commitment (ADR-0015). */
+    breakPlan: breakPlanSchema.nullish(),
     deviceId: z.string().uuid(),
   })
   .superRefine((value, ctx) => {

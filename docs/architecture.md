@@ -39,6 +39,7 @@ On commit the session module builds a versioned `SessionPolicy` (see `packages/p
 - schema version, policy version, session/user/device ids
 - goal id, title, description
 - server `startAt` / `endAt`, strictness
+- planned `breaks` windows, only when the user chose a break plan before committing (ADR-0015)
 - manual rules expanded to concrete domains (categories expanded server-side)
 - essential hosts/prefixes, uncertainty settings, classifier settings
 - `issuedAt`, `keyId`, `nonce`

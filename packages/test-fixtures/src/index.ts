@@ -95,6 +95,9 @@ const entertainmentBlock = {
   modelVersion: 'test-model',
 };
 
+/** A 60-minute session with one planned break from 09:25 to 09:35 (ADR-0015). */
+export const TEST_BREAK = { startAt: '2026-03-01T09:25:00.000Z', endAt: '2026-03-01T09:35:00.000Z' };
+
 export const POLICY_VECTORS: PolicyVector[] = [
   {
     name: 'essential-browser-page',
@@ -227,6 +230,46 @@ export const POLICY_VECTORS: PolicyVector[] = [
     now: TEST_NOW.toISOString(),
     activity: { url: 'not a url' },
     expected: { decision: 'uncertain', reasonCode: 'uncertain' },
+  },
+  {
+    name: 'planned-break-opens-manual-block',
+    description: 'Inside a planned break a manually blocked site is allowed: the break is part of the commitment.',
+    policy: buildTestPolicy({ breaks: [TEST_BREAK] }),
+    now: TEST_NOW.toISOString(),
+    activity: { url: 'https://www.instagram.com/' },
+    expected: { decision: 'allow', reasonCode: 'break' },
+  },
+  {
+    name: 'planned-break-skips-classification',
+    description: 'Inside a planned break a confidently irrelevant page is allowed too.',
+    policy: buildTestPolicy({ breaks: [TEST_BREAK] }),
+    now: TEST_NOW.toISOString(),
+    activity: { url: 'https://www.youtube.com/watch?v=funnycats01', classification: entertainmentBlock },
+    expected: { decision: 'allow', reasonCode: 'break' },
+  },
+  {
+    name: 'planned-break-ends-exactly',
+    description: 'A break is half-open: at its end time blocking is back on.',
+    policy: buildTestPolicy({ breaks: [TEST_BREAK] }),
+    now: TEST_BREAK.endAt,
+    activity: { url: 'https://www.instagram.com/' },
+    expected: { decision: 'block', reasonCode: 'manual_block', ruleId: instagramRule.id },
+  },
+  {
+    name: 'before-planned-break-still-blocks',
+    description: 'Before a planned break starts, manual blocks apply as normal.',
+    policy: buildTestPolicy({ breaks: [TEST_BREAK] }),
+    now: '2026-03-01T09:24:59.000Z',
+    activity: { url: 'https://www.instagram.com/' },
+    expected: { decision: 'block', reasonCode: 'manual_block', ruleId: instagramRule.id },
+  },
+  {
+    name: 'break-never-opens-browser-internals-twice',
+    description: 'Essential pages stay essential during a break; the break rule does not replace them.',
+    policy: buildTestPolicy({ breaks: [TEST_BREAK] }),
+    now: TEST_NOW.toISOString(),
+    activity: { url: 'chrome://settings/privacy' },
+    expected: { decision: 'allow', reasonCode: 'essential' },
   },
   {
     name: 'invalid-confidence-uncertain',

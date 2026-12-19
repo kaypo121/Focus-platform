@@ -1,7 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
-import { desc, eq, sql } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { DATABASE, type Database } from '../../db/db.module';
-import { emergencyReleases, focusSessions, sessionSummaries } from '../../db/schema';
+import { activityEvents, emergencyReleases, focusSessions, sessionSummaries } from '../../db/schema';
 
 export type RecomputeResult = {
   sessionId: string;
@@ -98,6 +98,20 @@ export class SummariesService {
       domain: row.domain,
       count: Number(row.count),
     }));
+  }
+
+  /** Each override in the session, oldest first (PRD FR-O4). Domains only, never page content. */
+  async overrideLog(sessionId: string, limit = 200): Promise<Array<{ domain: string; at: string }>> {
+    const rows = await this.db
+      .select({
+        domain: sql<string>`coalesce(${activityEvents.payload}->>'domain', ${activityEvents.domain}, 'unknown')`,
+        occurredAt: activityEvents.occurredAt,
+      })
+      .from(activityEvents)
+      .where(and(eq(activityEvents.sessionId, sessionId), eq(activityEvents.type, 'override_used')))
+      .orderBy(activityEvents.occurredAt)
+      .limit(limit);
+    return rows.map((row) => ({ domain: row.domain, at: row.occurredAt.toISOString() }));
   }
 
   async latestEmergencyRelease(sessionId: string) {

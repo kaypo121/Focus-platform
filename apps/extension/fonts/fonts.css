@@ -1,0 +1,16 @@
+/* The dashboard's two typefaces, bundled so the extension renders them offline.
+   Both are SIL Open Font License 1.1 (Bricolage Grotesque, Figtree), latin subset, variable weight. */
+@font-face {
+  font-family: 'Bricolage Grotesque';
+  font-style: normal;
+  font-weight: 600 800;
+  font-display: swap;
+  src: url('bricolage-grotesque.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Figtree';
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url('figtree.woff2') format('woff2');
+}

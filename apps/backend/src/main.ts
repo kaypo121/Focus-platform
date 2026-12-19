@@ -42,7 +42,8 @@ async function bootstrap(): Promise<void> {
         if (rule.endsWith('*')) return origin.startsWith(rule.slice(0, -1));
         return rule === origin;
       });
-      callback(allowed ? null : new Error('Origin not allowed'), allowed);
+      // Disallowed origins just get no CORS headers (the browser blocks them); throwing here caused a 500.
+      callback(null, allowed);
     },
     credentials: true,
     allowedHeaders: ['content-type', 'authorization', 'idempotency-key', 'x-request-id'],

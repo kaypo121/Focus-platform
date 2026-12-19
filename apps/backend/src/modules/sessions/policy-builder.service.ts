@@ -1,6 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import { CATEGORY_LABELS, domainsForCategory, isRestrictionCategory, normalizeHostname } from '@focusguard/contracts';
+import {
+  CATEGORY_LABELS,
+  domainsForCategory,
+  isRestrictionCategory,
+  normalizeHostname,
+  planBreaks,
+  type BreakPlan,
+} from '@focusguard/contracts';
 import {
   POLICY_SCHEMA_VERSION,
   randomNonce,
@@ -22,6 +29,8 @@ export type BuildPolicyInput = {
   endAt: Date;
   strictness: 'normal' | 'strict';
   policyVersion: number;
+  /** Break plan chosen before commit. Turned into fixed windows inside the signed policy (ADR-0015). */
+  breakPlan?: BreakPlan | null;
   restrictions: RestrictionRule[];
   /**
    * Session-scoped restrictions (AI-recommended or chosen per session). They
@@ -43,6 +52,7 @@ export class PolicyBuilderService {
   constructor(@Inject(CONFIG) private readonly config: AppConfig) {}
 
   build(input: BuildPolicyInput): SessionPolicy {
+    const breaks = input.breakPlan ? planBreaks(input.startAt, input.endAt, input.breakPlan) : [];
     return {
       schemaVersion: POLICY_SCHEMA_VERSION,
       policyVersion: input.policyVersion,
@@ -66,6 +76,8 @@ export class PolicyBuilderService {
       startAt: input.startAt.toISOString(),
       endAt: input.endAt.toISOString(),
       strictness: input.strictness,
+      // Omitted, not empty, when there are no breaks, so such a policy is unchanged from before breaks existed.
+      ...(breaks.length > 0 ? { breaks } : {}),
       manualRules: [
         ...input.restrictions.map(toManualRule),
         ...(input.extraRestrictions ?? []).map(toExtraManualRule),

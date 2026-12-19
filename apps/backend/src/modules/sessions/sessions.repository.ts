@@ -30,6 +30,8 @@ export type CreateSessionInput = {
   maxDurationMinutes?: number | null;
   /** Session-scoped restriction values that expire with the session. */
   extraRestrictions?: unknown[];
+  /** Break plan chosen before commit; null for none. */
+  breakPlan?: { focusMinutes: number; breakMinutes: number } | null;
   restrictionIds: string[];
 };
 
@@ -45,6 +47,7 @@ export class SessionsRepository {
         completionMode: input.completionMode ?? 'fixed_duration',
         maxDurationMinutes: input.maxDurationMinutes ?? null,
         extraRestrictions: input.extraRestrictions ?? [],
+        breakPlan: input.breakPlan ?? null,
         status: 'configuring',
       })
       .returning();

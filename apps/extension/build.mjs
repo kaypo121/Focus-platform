@@ -16,27 +16,30 @@ import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, '../..');
-const distDir = join(here, 'dist');
+// EXTENSION_OUT_DIR lets the e2e harness build a throwaway copy beside the normal dist.
+const distDir = process.env.EXTENSION_OUT_DIR ? resolve(process.env.EXTENSION_OUT_DIR) : join(here, 'dist');
 const watch = process.argv.includes('--watch');
 
 mkdirSync(distDir, { recursive: true });
 
+/** Values from apps/extension/.env; variables already set in the environment win, as they do for the backend. */
 function readExtensionEnv() {
   const envPath = join(here, '.env');
-  const values = { apiBaseUrl: 'http://localhost:4000', publicKeys: {} };
-  if (!existsSync(envPath)) return values;
-  const text = readFileSync(envPath, 'utf8');
-  const keysLine = /^VITE_POLICY_PUBLIC_KEYS=(.*)$/m.exec(text);
-  if (keysLine?.[1]) {
+  const text = existsSync(envPath) ? readFileSync(envPath, 'utf8') : '';
+  const fromFile = (name) => new RegExp(`^${name}=(.*)$`, 'm').exec(text)?.[1]?.trim();
+  const keysRaw = process.env.VITE_POLICY_PUBLIC_KEYS ?? fromFile('VITE_POLICY_PUBLIC_KEYS');
+  const values = {
+    apiBaseUrl: process.env.VITE_API_BASE_URL ?? fromFile('VITE_API_BASE_URL') ?? 'http://localhost:4000',
+    publicKeys: {},
+  };
+  if (keysRaw) {
     try {
-      values.publicKeys = JSON.parse(keysLine[1].trim());
+      values.publicKeys = JSON.parse(keysRaw);
     } catch {
       // Keep the empty keyring; policies will fail verification loudly rather
       // than being silently enforced with the wrong key.
     }
   }
-  const apiLine = /^VITE_API_BASE_URL=(.*)$/m.exec(text);
-  if (apiLine?.[1]) values.apiBaseUrl = apiLine[1].trim();
   return values;
 }
 
@@ -112,6 +115,9 @@ function copyStatic() {
   // Icons are optional; copy if present.
   const iconsDir = join(here, 'icons');
   if (existsSync(iconsDir)) cpSync(iconsDir, join(distDir, 'icons'), { recursive: true });
+  // Bundled dashboard fonts (fonts.css + woff2), loaded by the popup and the pause page.
+  const fontsDir = join(here, 'fonts');
+  if (existsSync(fontsDir)) cpSync(fontsDir, join(distDir, 'fonts'), { recursive: true });
 }
 
 run().catch((error) => {

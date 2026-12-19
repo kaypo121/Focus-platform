@@ -13,7 +13,7 @@ Apply migrations: `pnpm db:migrate`. Generate after schema changes: `pnpm db:gen
 | `devices` | `id`, `user_id`, `type`, `name`, `public_key`, `last_seen_at`, `enforcement_status`, `degraded_reason`, `pending_events` | Registered extension. |
 | `goals` | `id`, `user_id`, `title`, `description` | |
 | `restriction_rules` | `id`, `user_id`, `kind`, `value` | Unique `(user_id, kind, value)`; `kind` check. |
-| `focus_sessions` | `id`, `user_id`, `goal_id`, `goal_title`, `device_id`, `status`, `strictness`, `duration_minutes`, `restriction_ids`, `start_at`, `scheduled_end_at`, `actual_end_at`, `completed_reason`, `emergency_released` | |
+| `focus_sessions` | `id`, `user_id`, `goal_id`, `goal_title`, `device_id`, `status`, `strictness`, `duration_minutes`, `restriction_ids`, `break_plan`, `start_at`, `scheduled_end_at`, `actual_end_at`, `completed_reason`, `emergency_released` | `break_plan` is the plan chosen before commit (ADR-0015), kept to show it back. Enforcement reads the break windows in the signed policy, never this column. |
 | `session_policy_snapshots` | `id`, `session_id`, `version`, `policy_json`, `signature`, `key_id` | Append-only; unique `(session_id, version)`. |
 | `activity_events` | `id` (client UUID), `session_id`, `device_id`, `type`, `domain`, `payload`, `occurred_at` | Idempotent by primary key. No page text. |
 | `classification_results` | `id`, `session_id`, `user_id`, `goal_id`, `page_identity`, `url_hash`, `decision`, `category`, `confidence`, `reason`, `reason_code`, `source`, `model_version`, `latency_ms` | |

@@ -54,11 +54,11 @@ Kinds: `domain` (normalised hostname) and `category` (`social_media`, `games`, `
 
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/sessions/prepare` | Body: `goalId`, `durationMinutes` (5–480), `strictness`, `restrictionIds[]`, `deviceId`. Creates a `configuring` session and returns a full preview + warnings. |
+| POST | `/sessions/prepare` | Body: `goalId`, `durationMinutes` (5–480), `strictness`, `restrictionIds[]`, optional `breakPlan` (`{ focusMinutes: 15–120, breakMinutes: 3–30 }`, ADR-0015), `deviceId`. Creates a `configuring` session and returns a full preview + warnings. |
 | POST | `/sessions/:id/start` | Commits transactionally, builds and signs the policy at policy version 1, returns session + policy + signature + keyId. Idempotent for an already-active session. |
 | GET | `/sessions/active?deviceId=` | Returns the active session and signed policy, finalising it first if the committed end time passed. |
 | GET | `/sessions/:id` | Session detail. |
-| GET | `/sessions/:id/summary` | Event-derived summary: focused time, blocks, overrides, uncertain, emergency release, top blocked domains. |
+| GET | `/sessions/:id/summary` | Event-derived summary: focused time, blocks, overrides, uncertain, emergency release, top blocked domains, and `overrideLog` (each override as `{ domain, at }`, oldest first, for review after the session). |
 | POST | `/sessions/:id/complete` | Client reports completion; the server clock decides and rejects early completion. |
 | POST | `/sessions/:id/emergency-exit` | Requires `deviceId`, a reason category and a 10–500 char reason. First call starts the cooldown; after it elapses, returns a signed release and transitions the session to `unlocked`. |
 | GET | `/sessions/history?limit&cursor` | Paginated history with weekly totals. |

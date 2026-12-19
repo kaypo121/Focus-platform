@@ -265,10 +265,27 @@ textarea { resize: vertical; min-height: 72px; }
 @media (max-width: 860px) {
   .auth-wrap { grid-template-columns: 1fr; }
   .auth-art { display: none; }
+  .auth-wrap .auth-card { width: calc(100% - 32px); margin: 16px; }
   .hero { padding: 22px; }
-  .hero .rings-art { opacity: 0.4; }
-  .topnav nav { overflow-x: auto; }
+  .hero .rings-art { display: none; }
+  .hero-body { flex-direction: column; align-items: flex-start; gap: 20px; }
+  .hero-title { font-size: 1.6rem; }
+  h1 { font-size: 1.7rem; }
+  .row.between { flex-wrap: wrap; }
+  /* Header: brand + account on row 1, scrollable nav on row 2 */
+  .topnav-inner { flex-wrap: wrap; height: auto; gap: 4px 12px; padding-top: 10px; padding-bottom: 6px; }
+  .topnav .brand { order: 1; }
+  .topnav .account { order: 2; margin-left: auto; }
+  .topnav nav { order: 3; flex: 0 0 100%; overflow-x: auto; scrollbar-width: none; padding-bottom: 4px; }
+  .topnav nav::-webkit-scrollbar { display: none; }
+  .topnav nav a { white-space: nowrap; flex: none; }
+  .main { padding-top: 20px; }
+  .card { padding: 16px; }
+  .countdown { font-size: 2.4rem; }
 }
+/* Wide tables scroll inside their card instead of the page */
+.card:has(.table) { overflow-x: auto; }
+.table { min-width: 520px; }
 @media (prefers-reduced-motion: reduce) {
   .ring-arc, .meter-fill, .bar { transition: none; }
   .spinner { animation-duration: 2s; }

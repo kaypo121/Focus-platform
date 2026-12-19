@@ -11,7 +11,8 @@
     "declarativeNetRequestFeedback",
     "webNavigation",
     "tabs",
-    "scripting"
+    "scripting",
+    "notifications"
   ],
   "host_permissions": [
     "http://*/*",

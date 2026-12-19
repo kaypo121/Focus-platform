@@ -1,4 +1,5 @@
 ﻿import { z } from 'zod';
+import { breakPlanSchema } from './breaks';
 
 export const SESSION_STATUSES = ['configuring', 'ready', 'active', 'completed', 'unlocked'] as const;
 export type SessionStatus = (typeof SESSION_STATUSES)[number];
@@ -78,6 +79,8 @@ export const prepareSessionRequestSchema = z.object({
   extraRestrictions: z.array(sessionRestrictionSchema).max(50).default([]),
   completionMode: z.enum(COMPLETION_MODES).default('fixed_duration'),
   maxDurationMinutes: z.number().int().min(MIN_DURATION_MINUTES).max(MAX_DURATION_MINUTES).optional(),
+  /** Breaks chosen before the commitment (ADR-0015). Absent or null means none. */
+  breakPlan: breakPlanSchema.nullish(),
   deviceId: z.string().uuid(),
 }).superRefine((value, ctx) => {
   if (!value.goalId && !value.activity) {
@@ -102,6 +105,7 @@ export const sessionSchema = z.object({
   strictness: z.enum(STRICTNESS_LEVELS),
   completionMode: z.enum(COMPLETION_MODES),
   maxDurationMinutes: z.number().int().nullable(),
+  breakPlan: breakPlanSchema.nullish(),
   durationMinutes: z.number().int(),
   startAt: z.string().nullable(),
   scheduledEndAt: z.string().nullable(),

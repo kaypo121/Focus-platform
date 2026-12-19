@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { SessionHistoryResponse } from '@focusguard/contracts';
 import { apiRequest } from '@/lib/api';
+import { statusLabel, statusTone, strictnessLabel } from '@/lib/labels';
 import { useRequireAuth, AuthLoading } from '@/lib/require-auth';
 
 export default function HistoryPage() {
@@ -59,7 +60,7 @@ export default function HistoryPage() {
         {loading ? (
           <div className="empty"><span className="spinner" aria-label="Loading" /></div>
         ) : !data || data.items.length === 0 ? (
-          <div className="empty">No sessions yet. Start one from the FocusGuard extension.</div>
+          <div className="empty">No sessions yet. Start one from the dashboard or the extension, and it will show up here.</div>
         ) : (
           <table className="table">
             <thead>
@@ -68,7 +69,7 @@ export default function HistoryPage() {
                 <th>Date</th>
                 <th>Duration</th>
                 <th>Mode</th>
-                <th>Blocks</th>
+                <th>Set aside</th>
                 <th>Overrides</th>
                 <th>Status</th>
               </tr>
@@ -79,13 +80,11 @@ export default function HistoryPage() {
                   <td style={{ textAlign: 'left' }}>{item.goalTitle}</td>
                   <td>{item.startedAt ? new Date(item.startedAt).toLocaleDateString() : '—'}</td>
                   <td>{item.durationMinutes}m</td>
-                  <td>{item.strictness}</td>
+                  <td>{strictnessLabel(item.strictness)}</td>
                   <td className="mono">{item.blocks}</td>
                   <td className="mono">{item.overrides}</td>
                   <td>
-                    <span className={`pill ${item.completionStatus === 'completed' ? 'ok' : item.completionStatus === 'unlocked' ? 'warn' : ''}`}>
-                      {item.completionStatus}
-                    </span>
+                    <span className={`pill ${statusTone(item.completionStatus)}`}>{statusLabel(item.completionStatus)}</span>
                   </td>
                 </tr>
               ))}

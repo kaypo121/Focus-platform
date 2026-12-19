@@ -1,22 +1,28 @@
-﻿<!doctype html>
+<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>FocusGuard</title>
+    <link rel="stylesheet" href="../fonts/fonts.css" />
     <link rel="stylesheet" href="popup.css" />
   </head>
   <body>
     <header class="topbar">
       <div class="brand">
-        <span class="logo" aria-hidden="true"></span>
+        <svg class="logo" width="20" height="20" viewBox="0 0 32 32" aria-hidden="true">
+          <circle cx="16" cy="16" r="14" fill="none" stroke="#8ea2ff" stroke-width="2" opacity="0.55" />
+          <circle cx="16" cy="16" r="8.5" fill="none" stroke="#ffb454" stroke-width="2.5" stroke-dasharray="38 16" stroke-linecap="round" transform="rotate(-70 16 16)" />
+          <circle cx="16" cy="16" r="3" fill="#ffb454" />
+        </svg>
         <span class="brand-name">FocusGuard</span>
       </div>
-      <span id="statusPill" class="pill pill-unknown" role="status">Unknown</span>
+      <span id="statusPill" class="pill pill-idle" role="status">Checking</span>
     </header>
 
     <main id="app">
-      <p id="globalMsg" class="muted status-line" role="status" aria-live="polite">Connectingâ€¦</p>
+      <p id="globalMsg" class="status-line muted" role="status" aria-live="polite">Connecting…</p>
+
       <!-- Signed-out view -->
       <section id="signedOut" class="view" hidden>
         <p class="muted">Sign in with your FocusGuard account to start a focus session.</p>
@@ -35,15 +41,29 @@
 
       <!-- Active session view -->
       <section id="activeView" class="view" hidden>
-        <p class="label">Current goal</p>
-        <h2 id="activeGoal" class="goal-title">â€”</h2>
-        <div class="countdown" id="countdown" aria-live="polite">--:--</div>
-        <p class="muted" id="activeMeta"></p>
-        <div class="protection" id="protection"></div>
-        <div class="actions">
-          <button id="emergencyBtn" class="button danger" type="button">Emergency exit</button>
+        <div class="ring" id="ring" role="img" aria-label="Session progress">
+          <svg viewBox="0 0 160 160" aria-hidden="true">
+            <circle class="ring-track" cx="80" cy="80" r="70" />
+            <circle class="ring-arc" id="ringArc" cx="80" cy="80" r="70" transform="rotate(-90 80 80)" />
+          </svg>
+          <div class="ring-center">
+            <span class="countdown" id="countdown">--:--</span>
+            <span class="ring-sub">left</span>
+          </div>
         </div>
+        <h2 id="activeGoal" class="goal-title">—</h2>
+        <p class="muted center" id="activeMeta"></p>
+
+        <details class="details">
+          <summary>Protection details</summary>
+          <p id="protection"></p>
+        </details>
+
+        <p class="center">
+          <button id="emergencyBtn" class="link" type="button" aria-expanded="false" aria-controls="emergencyPanel">I need to stop early</button>
+        </p>
         <div id="emergencyPanel" class="panel" hidden>
+          <p class="muted">Stopping early needs a reason and a short wait. It is recorded in your history.</p>
           <label for="reasonCategory">Reason</label>
           <select id="reasonCategory">
             <option value="medical">Medical</option>
@@ -52,18 +72,24 @@
             <option value="safety">Safety</option>
             <option value="other">Other</option>
           </select>
-          <label for="reasonText">Tell us what happened (required)</label>
-          <textarea id="reasonText" rows="2" placeholder="At least 10 characters"></textarea>
+          <label for="reasonText">What happened? (at least 10 characters)</label>
+          <textarea id="reasonText" rows="2"></textarea>
           <div class="actions">
-            <button id="confirmEmergency" class="button danger" type="button">Request release</button>
-            <button id="cancelEmergency" class="button ghost" type="button">Cancel</button>
+            <button id="cancelEmergency" class="button primary" type="button">Keep going</button>
+            <button id="confirmEmergency" class="button ghost" type="button">Request release</button>
           </div>
-          <p id="emergencyMsg" class="muted"></p>
+          <p id="emergencyMsg" class="muted" role="status"></p>
         </div>
       </section>
 
       <!-- No active session: create view -->
       <section id="createView" class="view" hidden>
+        <div id="finished" class="finished" hidden>
+          <p class="finished-title" id="finishedTitle"></p>
+          <p class="muted" id="finishedDetail"></p>
+          <button id="dismissFinished" class="link" type="button">Dismiss</button>
+        </div>
+
         <label for="goalSelect">Goal</label>
         <select id="goalSelect"></select>
 
@@ -82,25 +108,29 @@
           <option value="strict">Strict</option>
         </select>
 
-        <p class="label">Restrictions</p>
-        <div id="restrictionList" class="chips"></div>
+        <label for="breaks">Breaks</label>
+        <select id="breaks" aria-describedby="breaksHint"></select>
+        <p id="breaksHint" class="hint">Chosen now and fixed once you start. Blocked sites open during a break.</p>
+
+        <p id="restrictionLabel" class="field-label">Restrictions</p>
+        <div id="restrictionList" class="chips" role="group" aria-labelledby="restrictionLabel"></div>
 
         <p id="strictWarning" class="warning" hidden>
-          Strict mode cannot be paused, shortened or edited. The only early exit is an emergency release with a cooldown.
+          Strict holds you to it: no pausing, shortening or editing. In an emergency you can still stop, after a reason and a short wait.
         </p>
 
         <div class="actions">
           <button id="startBtn" class="button primary" type="button">Start focus session</button>
         </div>
-        <p id="createMsg" class="muted"></p>
+        <p id="createMsg" class="muted" role="status"></p>
       </section>
     </main>
 
     <footer class="footer">
+      <span id="account" class="muted"></span>
       <span id="pendingEvents" class="muted"></span>
     </footer>
 
     <script type="module" src="popup.js"></script>
   </body>
 </html>
-

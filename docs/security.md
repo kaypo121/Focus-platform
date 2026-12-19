@@ -27,7 +27,7 @@
 
 ## Time integrity
 
-The extension stores a server/local offset and a monotonic high-water mark. Backward clock shifts never increase remaining time. Forward clock manipulation while fully offline can end local enforcement early; when the device reconnects, the heartbeat reports local/high-water times and the backend records `tamper.clock_rollback_detected` when appropriate. This is explicitly a limitation of consumer extensions.
+The extension stores a server/local offset and a monotonic high-water mark. Backward clock shifts never increase remaining time. Forward clock manipulation while fully offline can end local enforcement early; when the device reconnects, the heartbeat reports local/high-water times and the backend records `tamper.clock_rollback_detected` when appropriate. This is explicitly a limitation of consumer extensions. Planned break windows are part of the signed policy and are applied from trusted time, so a changed clock cannot start, extend or skip one, and an edited window fails signature verification.
 
 ## Tamper detection
 

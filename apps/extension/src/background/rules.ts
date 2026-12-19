@@ -67,13 +67,27 @@ export async function clearAllRules(): Promise<void> {
   await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: ids });
 }
 
-/** Installs the policy's rules, replacing any previous set. Returns the count. */
+/**
+ * Installs the policy's rules, replacing any previous set, and returns the count.
+ *
+ * The swap is one atomic update, never clear-then-add: the content script reaches
+ * this on page loads, and a gap with no rules would let a blocked site through.
+ * Ids that are about to be added are removed too, so two overlapping calls cannot
+ * collide on a duplicate id. When the installed rules already match, nothing is touched.
+ */
 export async function installRules(policy: SessionPolicy): Promise<number> {
-  await clearAllRules();
-  const rules = buildRulesForPolicy(policy);
-  if (rules.length === 0) return 0;
-  await chrome.declarativeNetRequest.updateDynamicRules({ addRules: rules });
-  return rules.length;
+  const wanted = buildRulesForPolicy(policy);
+  const existing = await chrome.declarativeNetRequest.getDynamicRules();
+  if (sameRules(existing, wanted)) return wanted.length;
+  const removeRuleIds = [...new Set([...existing.map((rule) => rule.id), ...wanted.map((rule) => rule.id)])];
+  await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds, addRules: wanted });
+  return wanted.length;
+}
+
+function sameRules(a: chrome.declarativeNetRequest.Rule[], b: chrome.declarativeNetRequest.Rule[]): boolean {
+  if (a.length !== b.length) return false;
+  const byId = new Map(a.map((rule) => [rule.id, JSON.stringify(rule)]));
+  return b.every((rule) => byId.get(rule.id) === JSON.stringify(rule));
 }
 
 /** Returns the number of dynamic rules currently installed. */

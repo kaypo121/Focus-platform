@@ -1,9 +1,11 @@
 ﻿import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
+import { planBreaks } from '@focusguard/contracts';
 import type {
   ActiveSessionResponse,
   CompleteSessionRequest,
   CompletionMode,
+  BreakPlan,
   EmergencyExitRequest,
   PrepareSessionRequest,
   PrepareSessionResponse,
@@ -92,6 +94,7 @@ export class SessionsService {
       completionMode,
       maxDurationMinutes,
       extraRestrictions: input.extraRestrictions,
+      breakPlan: input.breakPlan ?? null,
       restrictionIds: restrictionRules.map((r) => r.id),
     });
 
@@ -105,6 +108,14 @@ export class SessionsService {
     if (completionMode !== 'fixed_duration') {
       warnings.push(
         `Task-completion session: it ends when you report the objective done, and is force-ended at the maximum of ${maxDurationMinutes} minutes.`,
+      );
+    }
+    const plannedBreaks = input.breakPlan
+      ? planBreaks(new Date(), new Date(Date.now() + (maxDurationMinutes ?? input.durationMinutes) * 60_000), input.breakPlan).length
+      : 0;
+    if (plannedBreaks > 0) {
+      warnings.push(
+        `${plannedBreaks} planned ${plannedBreaks === 1 ? 'break' : 'breaks'} of ${input.breakPlan!.breakMinutes} minutes are built in. Your blocked sites open during them and close again by themselves.`,
       );
     }
     const extraRestrictionLabels = input.extraRestrictions.map((r) => r.label || r.value);
@@ -197,6 +208,7 @@ export class SessionsService {
       endAt,
       strictness: session.strictness as 'normal' | 'strict',
       policyVersion: 1,
+      breakPlan: (session.breakPlan as BreakPlan | null) ?? null,
       restrictions: restrictionRules,
       extraRestrictions,
     });
@@ -341,6 +353,7 @@ export class SessionsService {
         decisions: existing.decisions,
         topBlockedDomains,
       },
+      overrideLog: await this.summaries.overrideLog(sessionId),
       createdAt: session.createdAt.toISOString(),
     };
   }
@@ -631,6 +644,7 @@ function toSessionDto(session: FocusSession) {
     strictness: session.strictness as 'normal' | 'strict',
     completionMode: (session.completionMode ?? 'fixed_duration') as CompletionMode,
     maxDurationMinutes: session.maxDurationMinutes ?? null,
+    breakPlan: (session.breakPlan as BreakPlan | null) ?? null,
     durationMinutes: session.durationMinutes,
     startAt: session.startAt?.toISOString() ?? null,
     scheduledEndAt: session.scheduledEndAt?.toISOString() ?? null,

@@ -1,4 +1,4 @@
-import { parsePolicy, verifySignedPolicy, type SessionPolicy } from '@focusguard/policy-schema';
+import { activeBreak, parsePolicy, verifySignedPolicy, type SessionPolicy } from '@focusguard/policy-schema';
 import type { ActiveSessionResponse } from '@focusguard/contracts';
 import { apiRequest, isAuthenticated } from '../shared/api';
 import { verificationKeyring } from '../shared/config';
@@ -7,6 +7,7 @@ import { STORAGE_KEYS } from '../shared/storage-keys';
 import type { ActiveSession } from '../shared/types';
 import { reconcileWithServer, trustedNow } from '../shared/time';
 import { installRules, clearAllRules, installedRuleCount } from './rules';
+import { recordFinish } from './finish';
 
 /**
  * Active-session persistence and recovery.
@@ -67,7 +68,9 @@ export async function commitSignedPolicy(input: {
     return { ok: false, reason: verification.message };
   }
   const policy = verification.policy;
-  const rulesInstalled = await installRules(policy);
+  // Adopted mid-break: nothing is blocked until the break ends (ADR-0015).
+  const onBreak = activeBreak(policy, (await trustedNow()).now) !== null;
+  const rulesInstalled = onBreak ? 0 : await installRules(policy);
   const active: ActiveSession = {
     sessionId: input.session.id,
     userId: input.userId,
@@ -85,7 +88,7 @@ export async function commitSignedPolicy(input: {
   await saveActiveSession(active);
   // Store the installed count on the session for honest status reporting.
   const hasManualRules = policy.manualRules.length > 0;
-  const degraded = hasManualRules && rulesInstalled === 0;
+  const degraded = hasManualRules && rulesInstalled === 0 && !onBreak;
   await setItem(STORAGE_KEYS.enforcementStatus, {
     status: degraded ? 'degraded' : 'ok',
     reason: degraded ? 'rules_missing' : undefined,
@@ -118,10 +121,11 @@ export async function restoreEnforcement(): Promise<{
     if (!session) return { session: null, rulesInstalled: 0 };
   }
 
+  const trusted = (await trustedNow()).now;
   const verification = verifySignedPolicy(
     { payload: session.policy, signature: session.signature, keyId: session.keyId },
     {
-      now: (await trustedNow()).now,
+      now: trusted,
       keyring: verificationKeyring(),
       userId: session.userId,
       deviceId: session.deviceId,
@@ -134,6 +138,13 @@ export async function restoreEnforcement(): Promise<{
     // Policy no longer valid (expired / bad signature / version). Do not enforce.
     await clearAllRules();
     return { session, rulesInstalled: 0, degraded: verification.code };
+  }
+
+  // On a planned break the rules stay off. This runs every minute, so without
+  // this check the maintenance tick would switch blocking back on mid-break.
+  if (activeBreak(session.policy, trusted)) {
+    await clearAllRules();
+    return { session, rulesInstalled: 0 };
   }
 
   const rulesInstalled = await installRules(session.policy);
@@ -150,7 +161,19 @@ let lastAdoptAttempt = 0;
  * locally. Used when a session is started from the web dashboard. Failures are
  * silent: no session simply means there is nothing to enforce.
  */
-export async function adoptServerSession(options?: { force?: boolean }): Promise<boolean> {
+export function adoptServerSession(options?: { force?: boolean }): Promise<boolean> {
+  // Several pages can load at once and each asks for a fresh view. They share one round trip instead of
+  // starting one each, which is what keeps a slow connection from piling up work in the worker.
+  if (adoptInFlight) return adoptInFlight;
+  adoptInFlight = adoptNow(options).finally(() => {
+    adoptInFlight = null;
+  });
+  return adoptInFlight;
+}
+
+let adoptInFlight: Promise<boolean> | null = null;
+
+async function adoptNow(options?: { force?: boolean }): Promise<boolean> {
   const now = Date.now();
   if (!options?.force && now - lastAdoptAttempt < 15_000) return false;
   lastAdoptAttempt = now;
@@ -172,6 +195,9 @@ export async function adoptServerSession(options?: { force?: boolean }): Promise
       // The server has no active session for this device. Drop any stale local
       // session/rules so a later session is adopted cleanly.
       if (!active.session) {
+        // Ended elsewhere (the dashboard, or the server finalised it): it still gets its finish.
+        const ended = await loadActiveSession();
+        if (ended) await recordFinish(ended, Math.min(Date.now(), Date.parse(ended.scheduledEndAt)), false);
         await clearActiveSession();
         await clearAllRules();
         await setItem(STORAGE_KEYS.enforcementStatus, {
@@ -193,6 +219,13 @@ export async function adoptServerSession(options?: { force?: boolean }): Promise
 
     // The response carries the server clock; adopt it before verification.
     await reconcileWithServer(active.serverTime);
+
+    // The same signed policy is already installed: there is nothing to verify, install or rewrite. Skipping it
+    // keeps every page load from swapping rules and rewriting the stored session (and waking every open pause page).
+    const local = await loadActiveSession();
+    if (local && local.sessionId === active.session.id && local.signature === active.signature && local.keyId === active.keyId) {
+      return false;
+    }
 
     const committed = await commitSignedPolicy({
       policy: active.policy,

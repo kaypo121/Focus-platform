@@ -1,4 +1,5 @@
 import type {
+  BreakPlan,
   StartSessionResponse,
   PrepareSessionResponse,
   EmergencyExitResponse,
@@ -12,6 +13,7 @@ export function prepareSession(input: {
   durationMinutes: number;
   strictness: 'normal' | 'strict';
   restrictionIds: string[];
+  breakPlan?: BreakPlan | null;
   deviceId: string;
 }): Promise<PrepareSessionResponse> {
   return apiRequest<PrepareSessionResponse>('/sessions/prepare', {

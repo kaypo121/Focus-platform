@@ -27,7 +27,8 @@
 | `alarms` | End sessions on time even if no tab is open and the service worker sleeps. |
 | `declarativeNetRequest` (+ feedback) | Enforce manual domain/category blocks in the network stack before pages load. |
 | `webNavigation` | Detect top-level navigations for goal-aware decisions. |
-| `tabs` | Recover the original URL after a block redirect. |
+| `tabs` | Recover the original URL after a block redirect, and close a set-aside tab when you choose "Back to work". |
+| `notifications` | Tell you once when a session ends, so it does not finish in silence. No other notifications are sent. |
 | `scripting` | Extract minimal page signals for classification (content script). |
 | Host permissions (`http/https`) | The extension only protects the sites you browse; it cannot judge a page it cannot see. |
 

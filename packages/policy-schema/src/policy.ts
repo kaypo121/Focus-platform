@@ -9,6 +9,7 @@ export const REASON_CODES = [
   'session_rule_allow',
   'ai_relevant',
   'ai_irrelevant',
+  'break',
   'uncertain',
   'classifier_unavailable',
   'session_not_started',
@@ -75,6 +76,15 @@ export const uncertaintySettingsSchema = z
   })
   .strict();
 
+/** A planned break: the committed window in which blocking is off (ADR-0015). */
+export const policyBreakSchema = z
+  .object({
+    startAt: isoDateTime,
+    endAt: isoDateTime,
+  })
+  .strict();
+export type PolicyBreak = z.infer<typeof policyBreakSchema>;
+
 export const classificationSettingsSchema = z
   .object({
     enabled: z.boolean(),
@@ -115,6 +125,11 @@ export const sessionPolicySchema = z
     startAt: isoDateTime,
     endAt: isoDateTime,
     strictness: z.enum(['normal', 'strict']),
+    /**
+     * Planned breaks. Omitted (not empty) when a session has none, so a policy
+     * without breaks is byte-identical to one signed before this field existed.
+     */
+    breaks: z.array(policyBreakSchema).max(40).optional(),
     manualRules: z.array(manualRuleSchema).max(200),
     essential: essentialRulesSchema,
     sessionRules: sessionRulesSchema,
@@ -204,6 +219,35 @@ export function isEssentialUrl(url: string, essential?: z.infer<typeof essential
     if (essential.urlPrefixes.some((prefix) => lower.startsWith(prefix.toLowerCase()))) return true;
   }
   return false;
+}
+
+/** The planned break that `now` falls inside, or null. Malformed windows are ignored, never enforced. */
+export function activeBreak(policy: Pick<SessionPolicy, 'breaks'>, now: Date): PolicyBreak | null {
+  const t = now.getTime();
+  for (const window of policy.breaks ?? []) {
+    const start = Date.parse(window.startAt);
+    const end = Date.parse(window.endAt);
+    if (Number.isFinite(start) && Number.isFinite(end) && end > start && t >= start && t < end) return window;
+  }
+  return null;
+}
+
+/** The next moment enforcement flips (a break starting or ending), or null when none is left. */
+export function nextBreakBoundary(
+  policy: Pick<SessionPolicy, 'breaks'>,
+  now: Date,
+): { kind: 'break_start' | 'break_end'; at: string } | null {
+  const t = now.getTime();
+  const current = activeBreak(policy, now);
+  if (current) return { kind: 'break_end', at: current.endAt };
+  let next: PolicyBreak | null = null;
+  for (const window of policy.breaks ?? []) {
+    const start = Date.parse(window.startAt);
+    const end = Date.parse(window.endAt);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start || start <= t) continue;
+    if (!next || start < Date.parse(next.startAt)) next = window;
+  }
+  return next ? { kind: 'break_start', at: next.startAt } : null;
 }
 
 /** True when `now` is inside the committed window. */

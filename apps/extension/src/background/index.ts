@@ -1,6 +1,7 @@
 ﻿import { evaluateActivity } from '@focusguard/policy-engine';
 import { hostnameFromUrl, normalizePageIdentity } from '@focusguard/contracts';
-import type { AuthResponse, Device } from '@focusguard/contracts';
+import type { AuthResponse, BreakPlan, Device } from '@focusguard/contracts';
+import { activeBreak, nextBreakBoundary } from '@focusguard/policy-schema';
 import { CONFIG } from '../shared/config';
 import { apiRequest, clearAuth, isAuthenticated, setAuth, ApiError } from '../shared/api';
 import { getItem, setItem } from '../shared/storage';
@@ -8,9 +9,11 @@ import { STORAGE_KEYS } from '../shared/storage-keys';
 import type { ActiveSession, EnforcementSnapshot, QueuedEvent } from '../shared/types';
 import type {
   BlockContext,
+  ClassifyPageResult,
   EnforcementView,
   PageSignals,
   PopupState,
+  UncertainAsk,
   WorkerRequest,
   WorkerResponse,
 } from '../shared/messages';
@@ -31,6 +34,8 @@ import { classifyPage } from './classifier-client';
 import { sendHeartbeat, currentEnforcementSnapshot, setEnforcementSnapshot } from './heartbeat';
 import { prepareSession, startSession, completeSession, emergencyExit } from './session-api';
 import { storeBlockContext, loadBlockContext } from '../shared/block-context';
+import { claimAsk, countSetAside, dismissFinished, loadLastFinished, recordFinish } from './finish';
+import { applyBreakState } from './breaks';
 
 /**
  * FocusGuard service worker.
@@ -125,6 +130,7 @@ async function completeActiveSession(session: ActiveSession, reason: 'elapsed' |
   const auth = await isAuthenticated();
   await clearAllRules();
   await clearActiveSession();
+  await recordFinish(session, reason === 'elapsed' ? Date.parse(session.scheduledEndAt) : Date.now(), false);
   await setEnforcementSnapshot({
     status: 'ok',
     rulesInstalled: 0,
@@ -159,31 +165,39 @@ async function updateEnforcementStatus(patch: Partial<EnforcementSnapshot>): Pro
   await setEnforcementSnapshot({ ...current, ...patch, updatedAt: new Date().toISOString() });
 }
 
+type PageVerdict = { block: BlockContext } | { ask: UncertainAsk } | null;
+
+/**
+ * An uncertain page stays open, with one short question (PRD FR-C3). Asked once
+ * per site per session so it cannot turn into nagging.
+ */
+async function askAbout(session: ActiveSession, domain: string, pageIdentity: string, url: string): Promise<PageVerdict> {
+  if (!(await claimAsk(session.sessionId, domain))) return null;
+  return {
+    ask: { goalTitle: session.goalTitle, domain, pageIdentity, url, seconds: session.policy.uncertainty.promptSeconds },
+  };
+}
+
 /**
  * Goal-aware classification for a page the content script reported. Returns the
- * block context when the page must be blocked, or null to allow it.
+ * block context when the page must be blocked, a question when the classifier
+ * could not decide, or null to allow it.
  */
-async function evaluatePageForGoal(session: ActiveSession, signals: PageSignals): Promise<BlockContext | null> {
+async function evaluatePageForGoal(session: ActiveSession, signals: PageSignals): Promise<PageVerdict> {
   const domain = hostnameFromUrl(signals.url) ?? '';
   const pageIdentity = normalizePageIdentity(signals.url);
   const { now } = await trustedNow();
 
   // Fast path: the pure engine can decide without AI for essential/manual rules.
   const preDecision = evaluateActivity(session.policy, now, { url: signals.url });
+  // A planned break: nothing is checked, classified or asked about (ADR-0015).
+  if (preDecision.reasonCode === 'break') return null;
   if (preDecision.decision === 'block' && preDecision.reasonCode === 'manual_block') {
     // DNR normally catches this first; handle defensively. Manual blocks are
     // never overridable.
-    return buildBlockContext(
-      session,
-      'block',
-      'manual_block',
-      preDecision.detail,
-      domain,
-      pageIdentity,
-      signals.url,
-      true,
-      false,
-    );
+    return {
+      block: buildBlockContext(session, 'block', 'manual_block', preDecision.detail, domain, pageIdentity, signals.url, true, false),
+    };
   }
   if (preDecision.decision === 'allow' && (preDecision.reasonCode === 'essential' || preDecision.reasonCode === 'session_rule_allow')) {
     return null;
@@ -213,7 +227,7 @@ async function evaluatePageForGoal(session: ActiveSession, signals: PageSignals)
       type: 'page_decision',
       payload: { decision: 'uncertain', reasonCode: 'classifier_unavailable', domain, source: 'fallback' },
     });
-    return null;
+    return askAbout(session, domain, pageIdentity, signals.url);
   }
 
   const classification = result.classification;
@@ -244,19 +258,12 @@ async function evaluatePageForGoal(session: ActiveSession, signals: PageSignals)
   });
 
   if (decision.decision === 'block') {
-    return buildBlockContext(
-      session,
-      'block',
-      decision.reasonCode,
-      classification.reason,
-      domain,
-      result.pageIdentity,
-      signals.url,
-      false,
-      true,
-    );
+    return {
+      block: buildBlockContext(session, 'block', decision.reasonCode, classification.reason, domain, result.pageIdentity, signals.url, false, true),
+    };
   }
-  // allow or uncertain -> do not block.
+  // Uncertain never blocks: the page stays open and the user is asked.
+  if (decision.decision === 'uncertain') return askAbout(session, domain, result.pageIdentity, signals.url);
   return null;
 }
 
@@ -351,10 +358,10 @@ async function handleSignIn(input: { email: string; password: string }): Promise
   return { email: authResponse.user.email };
 }
 
-async function buildEnforcementView(): Promise<EnforcementView> {
+async function buildEnforcementView(reconcile = true): Promise<EnforcementView> {
   const auth = await isAuthenticated();
   let session = await loadActiveSession();
-  if (auth) {
+  if (auth && reconcile) {
     // Always reconcile with the server on popup open, even when a local
     // session exists. A stale local session (e.g. one started before a
     // restriction was selected) would otherwise keep its old policy/rules and
@@ -374,9 +381,14 @@ async function buildEnforcementView(): Promise<EnforcementView> {
     await scheduleSessionEnd(session);
   }
 
+  // Settle rules, badge and the next break alarm before reporting state, so the popup never shows a stale break.
+  if (session) await applyBreakState();
+
   const snapshot = await currentEnforcementSnapshot();
   const { now } = await trustedNow();
   const pending = await pendingEventCount();
+  const breakNow = session ? activeBreak(session.policy, now) : null;
+  const breakNext = session ? nextBreakBoundary(session.policy, now) : null;
   const remainingSeconds = session ? Math.max(0, Math.floor((Date.parse(session.scheduledEndAt) - now.getTime()) / 1000)) : 0;
 
   let status = snapshot.status;
@@ -397,7 +409,11 @@ async function buildEnforcementView(): Promise<EnforcementView> {
     activeSessionId: session?.sessionId ?? null,
     goalTitle: session?.goalTitle ?? null,
     strictness: session?.strictness ?? null,
+    startAt: session?.startAt ?? null,
     scheduledEndAt: session?.scheduledEndAt ?? null,
+    breakStartAt: breakNow?.startAt ?? null,
+    breakEndsAt: breakNow?.endAt ?? null,
+    nextBreakAt: breakNext?.kind === 'break_start' ? breakNext.at : null,
     serverNow: now.toISOString(),
     remainingSeconds,
     policyVerified: snapshot.policyVerified,
@@ -411,6 +427,7 @@ async function handleStartSession(input: {
   durationMinutes: number;
   strictness: 'normal' | 'strict';
   restrictionIds: string[];
+  breakPlan?: BreakPlan | null;
 }): Promise<Record<string, unknown>> {
   const auth = await isAuthenticated();
   if (!auth) throw new ApiError('UNAUTHENTICATED', 'Sign in to start a session.', 401);
@@ -446,6 +463,7 @@ async function handleStartSession(input: {
   const active = await loadActiveSession();
   if (active) await scheduleSessionEnd(active);
   await ensureMaintenanceAlarm();
+  await applyBreakState();
 
   await recordEvent({
     sessionId: started.session.id,
@@ -499,6 +517,7 @@ async function handleEmergencyExit(input: { reasonCategory: string; reason: stri
   await saveActiveSession(released);
   await clearAllRules();
   await clearActiveSession();
+  await recordFinish(session, (await trustedNow()).now.getTime(), true);
   await chrome.alarms.clear(CONFIG.sessionEndAlarm);
   await updateEnforcementStatus({ status: 'ok', rulesInstalled: 0, policyVerified: false, activeSessionId: null });
 
@@ -563,6 +582,8 @@ async function handleRecordFeedback(input: {
   } catch {
     // Feedback is best-effort; never block the user on it.
   }
+  // Answering the "is this part of your goal?" question is not a wrong decision.
+  if (input.classifierDecision === 'uncertain') return;
   await recordEvent({
     sessionId: session.sessionId,
     deviceId: session.deviceId,
@@ -575,6 +596,7 @@ async function handleGetBlockContext(url: string): Promise<BlockContext | null> 
   const session = await loadActiveSession();
   if (!session) return null;
   const domain = hostnameFromUrl(url) ?? '';
+  await countSetAside(session.sessionId);
   // Manual blocks arrive via DNR redirect with reason=manual_block.
   return buildBlockContext(
     session,
@@ -600,22 +622,27 @@ async function dispatch(request: WorkerRequest, sender: chrome.runtime.MessageSe
         ...view,
         authenticated: Boolean(auth),
         email: auth?.email ?? null,
+        lastFinished: await loadLastFinished(),
       };
       return state;
     }
     case 'getEnforcementView':
       return buildEnforcementView();
+    case 'peekEnforcementView':
+      return buildEnforcementView(false);
     case 'startSession':
       return handleStartSession(request);
     case 'emergencyExit':
       return handleEmergencyExit(request);
     case 'classifyPage': {
       const session = await loadActiveSession();
-      if (!session) return { block: false } as const;
-      const context = await evaluatePageForGoal(session, request.signals);
-      if (!context) return { block: false } as const;
-      const contextId = await storeBlockContext(context);
-      return { block: true, contextId } as const;
+      if (!session) return { block: false } satisfies ClassifyPageResult;
+      const verdict = await evaluatePageForGoal(session, request.signals);
+      if (!verdict) return { block: false } satisfies ClassifyPageResult;
+      if ('ask' in verdict) return { block: false, ask: verdict.ask } satisfies ClassifyPageResult;
+      await countSetAside(session.sessionId);
+      const contextId = await storeBlockContext(verdict.block);
+      return { block: true, contextId } satisfies ClassifyPageResult;
     }
     case 'recordOverride':
       return handleRecordOverride(request);
@@ -635,6 +662,12 @@ async function dispatch(request: WorkerRequest, sender: chrome.runtime.MessageSe
       }
       return handleGetBlockContext(url);
     }
+    case 'closeTab':
+      if (sender.tab?.id !== undefined) await chrome.tabs.remove(sender.tab.id);
+      return { ok: true };
+    case 'dismissFinished':
+      await dismissFinished();
+      return { ok: true };
     case 'unlocked':
       return { ok: true };
     default:
@@ -667,6 +700,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 chrome.alarms.onAlarm.addListener(async (alarm) => {
   if (alarm.name === CONFIG.sessionEndAlarm) {
     await handleSessionEnd();
+  } else if (alarm.name === CONFIG.breakAlarm) {
+    await applyBreakState();
   } else if (alarm.name === CONFIG.maintenanceAlarm) {
     await restoreEnforcement();
     // Re-check the trusted end time every minute. This both reschedules the end
@@ -674,6 +709,7 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
     // alarm was lost or the clock was moved backwards.
     const session = await loadActiveSession();
     if (session) await handleSessionEnd();
+    await applyBreakState();
     await sendHeartbeat();
     await safeFlushEvents();
   }
@@ -714,6 +750,7 @@ chrome.runtime.onStartup.addListener(async () => {
   await restoreEnforcement();
   const session = await loadActiveSession();
   if (session) await scheduleSessionEnd(session);
+  await applyBreakState();
   await sendHeartbeat();
   await safeFlushEvents();
 });
@@ -724,5 +761,6 @@ void (async () => {
   await restoreEnforcement();
   const session = await loadActiveSession();
   if (session) await scheduleSessionEnd(session);
+  await applyBreakState();
 })();
 

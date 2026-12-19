@@ -50,6 +50,13 @@
                         "when":  1795854000000,
                         "tag":  "0006_study_mode",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  7,
+                        "version":  "7",
+                        "when":  1795860000000,
+                        "tag":  "0007_session_breaks",
+                        "breakpoints":  true
                     }
                 ]
 }

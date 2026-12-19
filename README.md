@@ -107,7 +107,7 @@ TypeScript (strict) · Chrome Manifest V3 · NestJS 11 · Next.js (App Router) �
 Focus-platform/
 ├─ apps/
 │  ├─ backend/                 # NestJS API
-│  │  ├─ drizzle/              # SQL migrations (0000–0006) + meta journal
+│  │  ├─ drizzle/              # SQL migrations (0000–0007) + meta journal
 │  │  ├─ src/
 │  │  │  ├─ common/            # guards, interceptors, filters, pipes, audit, rate limit
 │  │  │  ├─ config/            # env loading (CONFIG token, AppConfig)
@@ -305,6 +305,7 @@ Migrations committed so far:
 | `0004_goal_fields.sql` | Goal metadata fields |
 | `0005_task_plans_multidevice.sql` | Task plans / multi-device support |
 | `0006_study_mode.sql` | Study Focus Mode (objectives, study metadata) |
+| `0007_session_breaks.sql` | Planned breaks (the plan chosen before commit) |
 
 **Database-enforced invariants** (from `0001_hardening.sql` / `0002_account_deletion.sql`):
 
@@ -415,7 +416,7 @@ pnpm build              # all packages + backend + extension + web
 
 - `pnpm test:integration` requires `DATABASE_URL` and applied migrations (it creates real users and cleans them up). The Study Focus Mode has its own integration suite at [`apps/backend/src/study.integration.ts`](apps/backend/src/study.integration.ts) and unit tests at [`apps/backend/src/modules/study/study-ai.service.test.ts`](apps/backend/src/modules/study/study-ai.service.test.ts).
 - `pnpm test:classifier` builds the backend, then runs the labelled harness in `ai/eval` against the current provider and prints real precision/recall-style metrics. It takes a `--gate` flag (`pnpm --filter @focusguard/ai-eval gate`).
-- Extension browser E2E is **not bundled** (it needs a real Chrome/Edge runtime and a signed-in account); [`docs/development.md`](docs/development.md) documents the manual checklist and the reason.
+- `pnpm test:e2e` runs the extension in a real Chromium against the real backend (sign in, start a session, pause page, uncertain-page question, override, early stop). It needs Postgres with migrations applied and Playwright's Chromium (`pnpm --filter @focusguard/extension exec playwright-core install chromium`). Behaviour it cannot reach in a short run, such as a planned break starting, is covered by fake-`chrome` unit tests and the manual checklist in [`docs/development.md`](docs/development.md).
 
 **Dependency injection note.** Backend constructors use **explicit `@Inject(...)`** for every dependency. This is deliberate: `tsx`/esbuild (used by `pnpm dev` and Vitest) does not emit `design:paramtypes`, so implicit constructor type injection would be `undefined` at runtime. The compiled `tsc` build emits metadata, but explicit injection keeps development, tests and production consistent.
 

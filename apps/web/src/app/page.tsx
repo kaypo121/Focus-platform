@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import type { ActiveSessionResponse, AnalyticsHistoryResponse, AnalyticsSummaryResponse, Device, SessionHistoryResponse } from '@focusguard/contracts';
 import { apiRequest } from '@/lib/api';
+import { statusLabel, statusTone, strictnessLabel } from '@/lib/labels';
 import { useRequireAuth, AuthLoading } from '@/lib/require-auth';
 import { SessionDial } from '@/components/countdown';
 import { DayDots, Meter, Ring, RingsArt, WeekBars } from '@/components/visuals';
@@ -50,9 +51,7 @@ export default function DashboardPage() {
   const session = active?.session ?? null;
   const extension = devices.find((d) => d.type === 'chrome_extension' || d.type === 'edge_extension');
   const current = summary?.current;
-  const weeks = [...(trend?.weeks ?? [])]
-    .reverse()
-    .map((w) => ({ label: new Date(w.weekStart).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }), value: w.focusedSeconds }));
+  const weeks = lastWeeks(trend?.weeks ?? [], 8);
 
   return (
     <div className="stack">
@@ -78,8 +77,8 @@ export default function DashboardPage() {
               <p className="faint small">Current goal</p>
               <h2 className="hero-title">{session.goalTitle}</h2>
               <div className="row" style={{ gap: 8 }}>
-                <span className={`pill ${session.strictness === 'strict' ? 'strict' : ''}`}>{session.strictness}</span>
-                <span className="pill ok">{session.status}</span>
+                <span className={`pill ${session.strictness === 'strict' ? 'strict' : ''}`}>{strictnessLabel(session.strictness)}</span>
+                <span className="pill ok">{statusLabel(session.status)}</span>
               </div>
               <p className="hint">Ends at {session.scheduledEndAt ? new Date(session.scheduledEndAt).toLocaleTimeString() : '—'}</p>
             </div>
@@ -92,7 +91,7 @@ export default function DashboardPage() {
             </Ring>
             <div>
               <h2 className="hero-title">Pick one thing to work on.</h2>
-              <p className="muted">Set a goal and a duration. The extension blocks pages that do not serve it.</p>
+              <p className="muted">Choose a goal and a length of time. While it runs, pages that do not serve it are set aside, and everything opens again at the end.</p>
               <Link href="/sessions/new" className="button primary mt">
                 Start a session
               </Link>
@@ -148,11 +147,9 @@ export default function DashboardPage() {
               <li key={item.id}>
                 <div>
                   <strong>{item.goalTitle}</strong>
-                  <span className="muted small"> · {item.durationMinutes} min · {item.strictness}</span>
+                  <span className="muted small"> · {item.durationMinutes} min · {strictnessLabel(item.strictness)}</span>
                 </div>
-                <span className={`pill ${item.completionStatus === 'completed' ? 'ok' : item.completionStatus === 'unlocked' ? 'warn' : ''}`}>
-                  {item.completionStatus}
-                </span>
+                <span className={`pill ${statusTone(item.completionStatus)}`}>{statusLabel(item.completionStatus)}</span>
               </li>
             ))}
           </ul>
@@ -207,4 +204,17 @@ function weeklyGoalProgress(seconds: number): number {
 
 function pct(value: number): string {
   return `${Math.round(value * 100)}%`;
+}
+/** Fills the last `count` ISO weeks (Mondays, UTC) so the chart always has a stable shape. */
+function lastWeeks(rows: { weekStart: string; focusedSeconds: number }[], count: number) {
+  const byDay = new Map(rows.map((r) => [r.weekStart.slice(0, 10), r.focusedSeconds]));
+  const now = new Date();
+  const monday = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() - ((now.getUTCDay() + 6) % 7));
+  return Array.from({ length: count }, (_, i) => {
+    const d = new Date(monday - (count - 1 - i) * 7 * 86_400_000);
+    return {
+      label: d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' }),
+      value: byDay.get(d.toISOString().slice(0, 10)) ?? 0,
+    };
+  });
 }

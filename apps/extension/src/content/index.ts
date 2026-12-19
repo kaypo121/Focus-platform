@@ -11,9 +11,10 @@
  *   2. If active, extract signals and ask the worker to classify.
  *   3. If the worker says "block", navigate to the block page (AI blocks only;
  *      manual blocks are handled earlier by DNR in the network stack).
+ *   4. If the worker could not decide, leave the page open and ask one question.
  */
 
-import type { PageSignals } from '../shared/messages';
+import type { ClassifyPageResult, PageSignals, UncertainAsk } from '../shared/messages';
 
 const MAX_TEXT = 1200;
 const MAX_DESC = 600;
@@ -55,8 +56,22 @@ function extractShortText(): string | undefined {
   return undefined;
 }
 
+// The worker replies with a { ok, data | error } envelope; unwrap it so callers see the payload.
 async function askWorker<T>(message: unknown): Promise<T> {
-  return chrome.runtime.sendMessage(message) as Promise<T>;
+  // A worker that was asleep can miss the first message while it starts. Retry that, and only that, so a page is
+  // not left unjudged for the whole visit.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const response = (await chrome.runtime.sendMessage(message)) as { ok: boolean; data?: T; error?: { message: string } } | undefined;
+      if (!response) throw new Error('Could not establish connection. Receiving end does not exist.');
+      if (!response.ok) throw new Error(response.error?.message ?? 'worker error');
+      return response.data as T;
+    } catch (error) {
+      const notReachable = /Receiving end does not exist|Could not establish connection|message port closed/i.test((error as Error).message);
+      if (!notReachable || attempt >= 2) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
+    }
+  }
 }
 
 async function main(): Promise<void> {
@@ -72,9 +87,9 @@ async function main(): Promise<void> {
   if (!view?.activeSessionId) return;
 
   const signals = extractSignals();
-  let result: { block: boolean; contextId?: string };
+  let result: ClassifyPageResult;
   try {
-    result = await askWorker<{ block: boolean; contextId?: string }>({ type: 'classifyPage', signals });
+    result = await askWorker<ClassifyPageResult>({ type: 'classifyPage', signals });
   } catch {
     return; // uncertainty -> allow
   }
@@ -83,7 +98,111 @@ async function main(): Promise<void> {
     // blocks never reach here (DNR handles them in the network stack).
     const id = result.contextId ?? '';
     location.replace(chrome.runtime.getURL(`block/block.html?id=${encodeURIComponent(id)}`));
+  } else if (result?.ask) {
+    showAsk(result.ask);
   }
+}
+
+const ASK_CSS = `
+  :host { all: initial; }
+  section {
+    position: fixed; right: 20px; bottom: 20px; z-index: 2147483647; width: 320px; max-width: calc(100vw - 40px);
+    box-sizing: border-box; padding: 16px 16px 14px; border-radius: 14px;
+    background: #0f1420; color: #eef1f7; border: 1px solid #2d3850; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.4);
+    font: 14px/1.45 'Segoe UI Variable Text', 'Segoe UI', system-ui, -apple-system, Roboto, sans-serif;
+  }
+  p { margin: 0 28px 12px 0; }
+  strong { font-weight: 650; }
+  .row { display: flex; gap: 8px; }
+  button { font: inherit; cursor: pointer; border-radius: 9px; padding: 8px 12px; border: 1px solid #2d3850; background: transparent; color: #eef1f7; }
+  button.yes { background: #ffb454; border-color: #ffb454; color: #2a1700; font-weight: 650; }
+  button.close { position: absolute; top: 8px; right: 8px; padding: 2px 8px; border-color: transparent; color: #a2aec2; }
+  button:focus-visible { outline: 2px solid #8ea2ff; outline-offset: 2px; }
+  .bar { height: 2px; margin-top: 12px; background: #1f2838; border-radius: 2px; overflow: hidden; }
+  .bar i { display: block; height: 100%; background: #8ea2ff; transform-origin: left; animation: fg-drain var(--fg-seconds) linear forwards; }
+  section.held .bar i { animation-play-state: paused; }
+  @keyframes fg-drain { to { transform: scaleX(0); } }
+  @media (prefers-reduced-motion: reduce) { .bar { display: none; } }
+`;
+
+/**
+ * The question shown when the classifier could not decide (PRD FR-C3). The page
+ * is already open and stays open; this only asks, then leaves by itself.
+ */
+function showAsk(ask: UncertainAsk): void {
+  document.getElementById('focusguard-ask')?.remove();
+  const host = document.createElement('div');
+  host.id = 'focusguard-ask';
+  const root = host.attachShadow({ mode: 'closed' });
+  // An adopted sheet is not subject to the page's style-src CSP; an inline <style> would be.
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(ASK_CSS);
+  root.adoptedStyleSheets = [sheet];
+
+  const seconds = ask.seconds > 0 ? ask.seconds : 8;
+  const section = document.createElement('section');
+  section.setAttribute('role', 'region');
+  section.setAttribute('aria-label', 'FocusGuard');
+  section.style.setProperty('--fg-seconds', `${seconds}s`);
+
+  const question = document.createElement('p');
+  const goal = document.createElement('strong');
+  goal.textContent = ask.goalTitle;
+  question.append('Is this part of ', goal, '?');
+
+  const button = (label: string, className: string): HTMLButtonElement => {
+    const node = document.createElement('button');
+    node.type = 'button';
+    node.className = className;
+    node.textContent = label;
+    return node;
+  };
+  const yes = button('Yes, keep it open', 'yes');
+  const no = button('No, take me back', 'no');
+  const close = button('\u00d7', 'close');
+  close.setAttribute('aria-label', 'Dismiss');
+  const row = document.createElement('div');
+  row.className = 'row';
+  row.append(yes, no);
+  const bar = document.createElement('div');
+  bar.className = 'bar';
+  bar.append(document.createElement('i'));
+  section.append(close, question, row, bar);
+  root.append(section);
+
+  const timer = window.setTimeout(() => host.remove(), seconds * 1000);
+  // Reading or reaching for a button must not race a countdown.
+  const hold = (): void => {
+    window.clearTimeout(timer);
+    section.classList.add('held');
+  };
+  section.addEventListener('pointerenter', hold);
+  section.addEventListener('focusin', hold);
+
+  const answer = (userLabel: 'relevant' | 'irrelevant'): void => {
+    window.clearTimeout(timer);
+    host.remove();
+    void askWorker({
+      type: 'recordFeedback',
+      pageIdentity: ask.pageIdentity,
+      url: ask.url,
+      domain: ask.domain,
+      classifierDecision: 'uncertain',
+      userLabel,
+    }).catch(() => undefined);
+  };
+  yes.addEventListener('click', () => answer('relevant'));
+  close.addEventListener('click', () => {
+    window.clearTimeout(timer);
+    host.remove();
+  });
+  no.addEventListener('click', () => {
+    answer('irrelevant');
+    if (history.length > 1) history.back();
+    else void askWorker({ type: 'closeTab' }).catch(() => undefined);
+  });
+
+  document.documentElement.append(host);
 }
 
 void main();

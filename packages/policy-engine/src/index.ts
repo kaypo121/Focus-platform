@@ -1,5 +1,6 @@
 import { domainMatches, normalizeHostname } from '@focusguard/contracts';
 import {
+  activeBreak,
   isEssentialUrl,
   type Decision,
   type SessionPolicy,
@@ -29,6 +30,7 @@ export type ActivityContext = {
  *
  * Decision priority (fixed):
  *   1. essential browser functions
+ *   1b. a planned break (signed into the policy; blocking is off inside it)
  *   2. explicit manual rules          <- AI can never override these
  *   3. session rules locked in policy
  *   4. AI classification
@@ -64,6 +66,13 @@ export function evaluateActivity(policy: SessionPolicy, now: Date, activity: Act
   }
   if (nowMs >= endMs) {
     return { decision: 'allow', reasonCode: 'session_expired' };
+  }
+
+  // A planned break was committed before the session started and is part of
+  // the signed policy. Inside it nothing is blocked, so the user is not held
+  // to a rule they agreed to relax.
+  if (activeBreak(policy, now)) {
+    return { decision: 'allow', reasonCode: 'break' };
   }
 
   // Priority 2: explicit manual restrictions. Checked before AI, and the AI

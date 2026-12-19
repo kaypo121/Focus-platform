@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import type { FocusSession, SessionSummary } from '@focusguard/contracts';
+import { breakPlanLabel, type FocusSession, type SessionSummary } from '@focusguard/contracts';
+import { statusLabel, statusTone, strictnessLabel } from '@/lib/labels';
 import { COMPLETION_MODE_LABELS } from '@focusguard/contracts';
 import { apiRequest } from '@/lib/api';
 import { useRequireAuth, AuthLoading } from '@/lib/require-auth';
@@ -104,12 +105,10 @@ export default function SessionPage() {
         <div>
           <h1>{session.goalTitle}</h1>
           <div className="row" style={{ gap: 8 }}>
-            <span className={`pill ${session.strictness === 'strict' ? 'strict' : ''}`}>{session.strictness}</span>
-            <span className={`pill ${session.status === 'completed' ? 'ok' : session.status === 'unlocked' ? 'warn' : ''}`}>
-              {session.status}
-            </span>
+            <span className={`pill ${session.strictness === 'strict' ? 'strict' : ''}`}>{strictnessLabel(session.strictness)}</span>
+            <span className={`pill ${statusTone(session.status)}`}>{statusLabel(session.status)}</span>
             <span className="pill">{COMPLETION_MODE_LABELS[session.completionMode]}</span>
-            <span className="muted small">{session.durationMinutes} minutes</span>
+            <span className="muted small">{session.durationMinutes} minutes{session.breakPlan ? ` · ${breakPlanLabel(session.breakPlan)}` : ''}</span>
           </div>
         </div>
         <Link href="/history" className="button ghost sm">
@@ -124,8 +123,9 @@ export default function SessionPage() {
           <p className="label faint small">Remaining</p>
           <Countdown endAt={session.scheduledEndAt} />
           <p className="hint">
-            Ends {session.scheduledEndAt ? new Date(session.scheduledEndAt).toLocaleString() : '—'} (server-controlled).
-            Strict sessions cannot be paused, shortened, or edited.
+            Ends {session.scheduledEndAt ? new Date(session.scheduledEndAt).toLocaleString() : '—'}. You chose this
+            end time, and everything opens again by itself.
+            {session.strictness === 'strict' ? ' Strict: no pausing, shortening or editing.' : ''}
           </p>
           <p className="hint">
             Enforcement runs in the browser extension. Keep it enabled for protection to continue.
@@ -151,8 +151,8 @@ export default function SessionPage() {
             {summary?.completionStatus === 'completed'
               ? 'Session completed'
               : summary?.completionStatus === 'unlocked'
-                ? 'Session released early'
-                : 'Session incomplete'}
+                ? 'Ended early'
+                : 'Session not finished'}
           </h2>
           <div className="grid grid-3">
             <div className="stat">
@@ -161,7 +161,7 @@ export default function SessionPage() {
               <span className="hint">Behavioural indicator</span>
             </div>
             <div className="stat">
-              <span className="label">Pages blocked</span>
+              <span className="label">Pages set aside</span>
               <span className="value">{summary?.blocks ?? 0}</span>
             </div>
             <div className="stat">
@@ -201,18 +201,35 @@ export default function SessionPage() {
 
       {summary?.emergencyRelease && (
         <div className="card">
-          <h2>Emergency release</h2>
+          <h2>You stopped early</h2>
           <p className="muted small">
-            Reason category: {summary.emergencyRelease.reasonCategory} · released{' '}
-            {new Date(summary.emergencyRelease.releasedAt).toLocaleString()} · cooldown{' '}
-            {summary.emergencyRelease.cooldownSeconds}s
+            Reason: {summary.emergencyRelease.reasonCategory.replace(/_/g, ' ')} · stopped{' '}
+            {new Date(summary.emergencyRelease.releasedAt).toLocaleString()}. Stopping early is part of your history, not a mark against you.
           </p>
+        </div>
+      )}
+
+      {summary && summary.overrideLog.length > 0 && (
+        <div className="card">
+          <h2>Pages you opened anyway</h2>
+          <p className="hint">
+            Each time you said a page was part of your goal. If the same site keeps appearing, the classifier is
+            probably wrong about it.
+          </p>
+          <ul className="list">
+            {summary.overrideLog.map((item) => (
+              <li key={`${item.at}-${item.domain}`}>
+                <strong className="mono">{item.domain}</strong>
+                <span className="muted small">{new Date(item.at).toLocaleTimeString()}</span>
+              </li>
+            ))}
+          </ul>
         </div>
       )}
 
       {summary && summary.behavioural.topBlockedDomains.length > 0 && (
         <div className="card">
-          <h2>Most blocked domains</h2>
+          <h2>Sites set aside most</h2>
           <ul className="list">
             {summary.behavioural.topBlockedDomains.map((item) => (
               <li key={item.domain}>

@@ -12,6 +12,7 @@ export * from './analytics';
 export * from './account';
 export * from './task-plans';
 export * from './study';
+export * from './breaks';
 
 /** API version prefix. Kept in one place so clients and servers cannot drift. */
 export const API_PREFIX = '/api/v1';
