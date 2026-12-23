@@ -14,6 +14,7 @@ import { RateLimitService } from '../../common/rate-limit.service';
 import { FlagsService } from '../flags/flags.service';
 import { SessionsService } from '../sessions/sessions.service';
 import { ClassificationRepository } from './classification.repository';
+import { hasSufficientPageEvidence } from './signal-sufficiency';
 import {
   CLASSIFIER_PROVIDER,
   ClassifierInvalidOutputError,
@@ -74,6 +75,13 @@ export class ClassifierService {
         latencyMs: Date.now() - startedAt,
         cachedUntil: null,
       };
+    }
+
+    // Tier 1b: empty or generic signals cannot support a relevance decision.
+    // Returning uncertainty here avoids a provider call that would otherwise
+    // invent content. Manual and essential rules above still take precedence.
+    if (!hasSufficientPageEvidence(input.signal)) {
+      return this.insufficientEvidence(pageIdentity, startedAt);
     }
 
     const killSwitch = await this.flags.getBoolean(KILL_SWITCH_KEY, this.config.CLASSIFIER_KILL_SWITCH);
@@ -264,6 +272,21 @@ export class ClassifierService {
       confidence: 0,
       reason: `Classification unavailable (${detail}); page allowed with a prompt.`,
       reasonCode: 'classifier_unavailable',
+      source: 'fallback',
+      modelVersion: 'none',
+      pageIdentity,
+      latencyMs: Date.now() - startedAt,
+      cachedUntil: null,
+    };
+  }
+
+  private insufficientEvidence(pageIdentity: string, startedAt: number): ClassifyResponse {
+    return {
+      decision: 'allow',
+      category: 'unknown',
+      confidence: 0,
+      reason: 'Insufficient page evidence; page allowed with a prompt.',
+      reasonCode: 'uncertain',
       source: 'fallback',
       modelVersion: 'none',
       pageIdentity,

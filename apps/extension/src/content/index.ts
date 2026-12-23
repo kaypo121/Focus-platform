@@ -15,6 +15,7 @@
  */
 
 import type { ClassifyPageResult, PageSignals, UncertainAsk } from '../shared/messages';
+import { waitForPageSignals } from '../shared/page-signals';
 
 const MAX_TEXT = 1200;
 const MAX_DESC = 600;
@@ -86,7 +87,10 @@ async function main(): Promise<void> {
   }
   if (!view?.activeSessionId) return;
 
-  const signals = extractSignals();
+  // A search destination can expose a placeholder title at document_idle and
+  // fill in real metadata a moment later. Re-read briefly so the classifier is
+  // not asked to judge "Home" instead of the page the user actually opened.
+  const signals = await waitForPageSignals(extractSignals);
   let result: ClassifyPageResult;
   try {
     result = await askWorker<ClassifyPageResult>({ type: 'classifyPage', signals });

@@ -278,7 +278,7 @@ The heuristic provider is a **deterministic, non-LLM** fallback:
 
 - Used when `CLASSIFIER_PROVIDER=heuristic|mock`, when the kill switch is on, when `openai` has no API key, or when a configured LLM fails or returns invalid output.
 - Every decision is recorded with `source=heuristic`; it is **not** presented as production-grade AI quality.
-- `ai/eval` measures it against a labelled dataset and prints real metrics via `pnpm test:classifier`.
+- `ai/eval` measures it against the labelled datasets and prints real metrics via `pnpm test:classifier` (default provider) or an explicit `--provider`/`--dataset` run.
 
 **Kill switch.** `CLASSIFIER_KILL_SWITCH=true` (or `pnpm --filter @focusguard/backend flags:kill-switch on`) disables LLM calls without a redeploy; classification degrades to rules/cache/heuristic.
 
@@ -415,7 +415,7 @@ pnpm build              # all packages + backend + extension + web
 ```
 
 - `pnpm test:integration` requires `DATABASE_URL` and applied migrations (it creates real users and cleans them up). The Study Focus Mode has its own integration suite at [`apps/backend/src/study.integration.ts`](apps/backend/src/study.integration.ts) and unit tests at [`apps/backend/src/modules/study/study-ai.service.test.ts`](apps/backend/src/modules/study/study-ai.service.test.ts).
-- `pnpm test:classifier` builds the backend, then runs the labelled harness in `ai/eval` against the current provider and prints real precision/recall-style metrics. It takes a `--gate` flag (`pnpm --filter @focusguard/ai-eval gate`).
+- `pnpm test:classifier` builds the backend, then runs the labelled harness in `ai/eval` and prints real precision/recall-style metrics. It defaults to the `heuristic` provider and the original dataset; select a live provider and dataset explicitly, for example `pnpm --filter @focusguard/ai-eval exec tsx src/run.ts --provider ollama --dataset regression` or `--dataset destination` for the search-to-destination cases. It takes a `--gate` flag (`pnpm --filter @focusguard/ai-eval gate`).
 - `pnpm test:e2e` runs the extension in a real Chromium against the real backend (sign in, start a session, pause page, uncertain-page question, override, early stop). It needs Postgres with migrations applied and Playwright's Chromium (`pnpm --filter @focusguard/extension exec playwright-core install chromium`). Behaviour it cannot reach in a short run, such as a planned break starting, is covered by fake-`chrome` unit tests and the manual checklist in [`docs/development.md`](docs/development.md).
 
 **Dependency injection note.** Backend constructors use **explicit `@Inject(...)`** for every dependency. This is deliberate: `tsx`/esbuild (used by `pnpm dev` and Vitest) does not emit `design:paramtypes`, so implicit constructor type injection would be `undefined` at runtime. The compiled `tsc` build emits metadata, but explicit injection keeps development, tests and production consistent.
