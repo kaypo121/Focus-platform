@@ -46,6 +46,11 @@ export async function clearAuth(): Promise<void> {
 
 function buildUrl(path: string, query?: RequestOptions['query']): string {
   const base = CONFIG.apiBaseUrl.replace(/\/$/, '');
+  const baseUrl = new URL(base);
+  const localHosts = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+  if (baseUrl.protocol !== 'https:' && !localHosts.has(baseUrl.hostname)) {
+    throw new Error('The FocusGuard API base URL must use HTTPS.');
+  }
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   const prefixedPath = normalizedPath.startsWith(API_PREFIX) ? normalizedPath : `${API_PREFIX}${normalizedPath}`;
   const url = new URL(`${base}${prefixedPath}`);
@@ -80,11 +85,18 @@ async function rawRequest(path: string, options: RequestOptions, auth: AuthState
   }
   if (options.idempotencyKey) headers['idempotency-key'] = options.idempotencyKey;
 
-  return fetch(buildUrl(path, options.query), {
-    method: options.method ?? 'GET',
-    headers,
-    body: options.body === undefined ? undefined : JSON.stringify(options.body),
-  });
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 30_000);
+  try {
+    return await fetch(buildUrl(path, options.query), {
+      method: options.method ?? 'GET',
+      headers,
+      body: options.body === undefined ? undefined : JSON.stringify(options.body),
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 /**

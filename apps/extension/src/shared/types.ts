@@ -58,7 +58,6 @@ export type QueuedEvent = {
     | 'emergency_exit'
     | 'page_decision'
     | 'block_shown'
-    | 'override_used'
     | 'decision_marked_wrong'
     | 'enforcement_degraded'
     | 'tamper_detected';
@@ -75,11 +74,6 @@ export type CachedClassification = {
   modelVersion: string;
   cachedAt: string;
   cachedUntil: string;
-};
-
-export type OverrideGrant = {
-  pageIdentity: string;
-  grantedAt: string;
 };
 
 export type SignedPolicyEnvelope = SignedPolicy;

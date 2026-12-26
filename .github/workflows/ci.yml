@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -17,17 +20,22 @@ jobs:
         image: postgres:17-alpine
         env:
           POSTGRES_USER: focusguard
-          POSTGRES_PASSWORD: focusguard
+          POSTGRES_PASSWORD: ${{ format('ci-db-{0}-{1}', github.run_id, github.run_attempt) }}
           POSTGRES_DB: focusguard
         ports:
-          - 5432:5432
+          - 127.0.0.1:5432:5432
         options: >-
           --health-cmd "pg_isready -U focusguard -d focusguard"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
     env:
-      DATABASE_URL: postgresql://focusguard:focusguard@localhost:5432/focusguard
+      # Ephemeral per-run credentials for the CI service container. No static
+      # database password is tracked in the repository.
+      DATABASE_URL: postgresql://focusguard_app:${{ format('ci-app-{0}-{1}', github.run_id, github.run_attempt) }}@localhost:5432/focusguard
+      MIGRATION_DATABASE_URL: postgresql://focusguard:${{ format('ci-db-{0}-{1}', github.run_id, github.run_attempt) }}@localhost:5432/focusguard
+      APP_DATABASE_USER: focusguard_app
+      APP_DATABASE_PASSWORD: ${{ format('ci-app-{0}-{1}', github.run_id, github.run_attempt) }}
       NODE_ENV: test
     steps:
       - uses: actions/checkout@v4
@@ -60,6 +68,9 @@ jobs:
 
       - name: Apply database migrations
         run: pnpm db:migrate
+
+      - name: Provision least-privilege application role
+        run: pnpm db:provision-app-role
 
       - name: Integration tests (real PostgreSQL)
         run: pnpm test:integration

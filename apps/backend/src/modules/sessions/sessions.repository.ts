@@ -115,12 +115,26 @@ export class SessionsRepository {
   }
 
   async setTaskCompletedAt(sessionId: string, at: Date): Promise<FocusSession | undefined> {
+    // Keep the first report timestamp: a retried or repeated report must not
+    // move it or create a new completion event.
     const [row] = await this.db
       .update(focusSessions)
       .set({ taskCompletedAt: at, updatedAt: new Date() })
-      .where(and(eq(focusSessions.id, sessionId), eq(focusSessions.status, 'active')))
+      .where(
+        and(
+          eq(focusSessions.id, sessionId),
+          eq(focusSessions.status, 'active'),
+          isNull(focusSessions.taskCompletedAt),
+        ),
+      )
       .returning();
-    return row;
+    if (row) return row;
+    const [existing] = await this.db
+      .select()
+      .from(focusSessions)
+      .where(eq(focusSessions.id, sessionId))
+      .limit(1);
+    return existing;
   }
 
   /**

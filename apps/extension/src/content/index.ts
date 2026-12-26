@@ -38,7 +38,8 @@ function extractVideoSignals(): PageSignals['video'] | undefined {
   if (!/(^|\.)youtube\.com$/.test(location.hostname) && location.hostname !== 'youtu.be') {
     return undefined;
   }
-  const videoId = new URL(location.href).searchParams.get('v') ?? undefined;
+  const rawVideoId = new URL(location.href).searchParams.get('v') ?? undefined;
+  const videoId = rawVideoId?.slice(0, 32);
   const title = document.querySelector('h1.ytd-watch-metadata, h1.title')?.textContent?.trim()?.slice(0, 300);
   const channel = document.querySelector('ytd-channel-name a, #owner #channel-name a')?.textContent?.trim()?.slice(0, 160);
   const description = document
@@ -210,6 +211,14 @@ function showAsk(ask: UncertainAsk): void {
 }
 
 void main();
+
+// The worker asks open tabs to re-check when a session starts or a break ends.
+chrome.runtime.onMessage.addListener((message: unknown, sender) => {
+  if (sender.id !== chrome.runtime.id) return;
+  if (typeof message === 'object' && message !== null && (message as { type?: unknown }).type === 'recheck') {
+    void main();
+  }
+});
 
 // SPA navigations (YouTube, etc.) do not reload the content script.
 let lastHref = location.href;

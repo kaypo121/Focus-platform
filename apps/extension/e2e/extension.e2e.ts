@@ -7,9 +7,11 @@ import { arrangeAccount, AskProbe, PASSWORD, startStack, waitFor, type Stack } f
  * tests cover the extension"). The steps share one signed-in browser profile
  * and run in order, like a person would use it:
  *
- *   sign in -> start a session -> a blocked site shows the pause page ->
- *   an unsure page gets a question -> an AI block can be overridden ->
- *   stopping early shows the finish and opens everything again.
+ *   sign in -> start a session with learning resources -> a blocked site shows
+ *   the pause page with no way around it -> an unsure page gets a question ->
+ *   configured learning resources open, an unconfigured AI block stays closed,
+ *   feedback is recorded without unlocking -> stopping early shows the finish
+ *   and opens everything again.
  */
 
 const BLOCKED = 'blocked.example';
@@ -39,7 +41,7 @@ afterAll(async () => {
 }, 60_000);
 
 describe('FocusGuard extension', () => {
-  it('signs in from the popup and starts a session', async () => {
+  it('signs in from the popup and starts a session with learning resources', async () => {
     popup = await stack.context.newPage();
     await popup.goto(popupUrl());
     await popup.getByLabel('Email').fill(account.email);
@@ -49,6 +51,10 @@ describe('FocusGuard extension', () => {
     await popup.locator('#createView').waitFor({ state: 'visible' });
     await popup.locator('#goalSelect').selectOption({ label: 'Learn Python' });
     await popup.getByRole('button', { name: BLOCKED }).click();
+    // One exact page on a shared platform, plus one learning domain.
+    await popup.locator('#learningResources').fill(
+      `${stack.siteUrl('news.example', `/block/${run}`)}\nlectures.example`,
+    );
     await popup.getByRole('button', { name: 'Start focus session' }).click();
 
     await popup.locator('#activeView').waitFor({ state: 'visible' });
@@ -76,9 +82,28 @@ describe('FocusGuard extension', () => {
     await expect(pausePage.locator('#timeLeft').textContent()).resolves.toMatch(/min|h/);
     await expect(pausePage.getByRole('button', { name: 'Back to work' }).isVisible()).resolves.toBe(true);
     // A manual block has no way around it while the session runs.
-    await expect(pausePage.locator('#overrideBtn').isHidden()).resolves.toBe(true);
+    await expect(pausePage.locator('#overrideBtn').count()).resolves.toBe(0);
+    await expect(pausePage.getByRole('button', { name: 'This is part of my goal' }).count()).resolves.toBe(0);
+    await expect(pausePage.locator('#fine').isHidden()).resolves.toBe(true);
     // The old stop-sign language is gone.
     await expect(pausePage.locator('body').textContent()).resolves.not.toMatch(/blocked by focusguard|this page is blocked/i);
+
+    // "Back to work" returns to the previous page or closes the tab, never opens the blocked URL.
+    const backPage = await stack.context.newPage();
+    await backPage.goto(stack.siteUrl(BLOCKED, `/back/${run}`));
+    await backPage.waitForURL(/block\/block\.html/, { timeout: SLOW_BROWSER_MS });
+    await backPage.locator('body.ready').waitFor();
+    const backBlockUrl = backPage.url();
+    await backPage.getByRole('button', { name: 'Back to work' }).click();
+    await waitFor('Back to work to leave the pause page', async () => {
+      if (backPage.isClosed()) return true;
+      return backPage.url() !== backBlockUrl ? true : null;
+    });
+    if (!backPage.isClosed()) {
+      expect(backPage.url()).not.toContain(`/back/${run}`);
+      expect(backPage.url()).not.toMatch(/^https?:\/\/blocked\.example/);
+      await backPage.close();
+    }
   });
 
   it('keeps an unsure page open and asks one question, once per site', async () => {
@@ -104,21 +129,73 @@ describe('FocusGuard extension', () => {
     await page.close();
   });
 
-  it('lets the user open a page the classifier set aside, in one click', async () => {
+  it('honours pre-session learning resources and never self-unlocks an AI block', async () => {
     const page = await stack.context.newPage();
-    const target = stack.siteUrl('news.example', `/block/${run}`);
-    await page.goto(target);
+
+    // The configured exact page opens without being classified.
+    const configuredTarget = stack.siteUrl('news.example', `/block/${run}`);
+    await page.goto(configuredTarget);
+    await page.waitForTimeout(2_000);
+    expect(page.url()).toBe(configuredTarget);
+
+    // The configured domain covers its pages and subdomains.
+    const domainTarget = stack.siteUrl('lectures.example', `/block/${run}`);
+    const domainPage = await stack.context.newPage();
+    await domainPage.goto(domainTarget);
+    await domainPage.waitForTimeout(2_000);
+    expect(domainPage.url()).toBe(domainTarget);
+    await domainPage.close();
+
+    // The same shared platform is not opened wholesale: another page is still set aside.
+    const blockedTarget = stack.siteUrl('news.example', `/block/other-${run}`);
+    await page.goto(blockedTarget);
     await page.waitForURL(/block\/block\.html\?id=/, { timeout: SLOW_BROWSER_MS });
     await page.locator('body.ready').waitFor();
 
     await expect(page.locator('#reason').textContent()).resolves.toContain("doesn't look like part of that");
     await expect(page.locator('#why').textContent()).resolves.toContain('Mock: title requested block.');
-    await page.getByRole('button', { name: 'This is part of my goal' }).click();
+    await expect(page.locator('#overrideBtn').count()).resolves.toBe(0);
+    await expect(page.getByRole('button', { name: 'This is part of my goal' }).count()).resolves.toBe(0);
+    await expect(page.getByRole('button', { name: 'Wrong call? Tell us' }).isVisible()).resolves.toBe(true);
 
-    await page.waitForURL(target);
-    // The override sticks: reloading does not send the user back to the pause page.
-    await page.waitForTimeout(2_500);
-    expect(page.url()).toBe(target);
+    // Feedback is recorded for future configuration but does not open the page.
+    const blockUrl = page.url();
+    await page.getByRole('button', { name: 'Wrong call? Tell us' }).click();
+    await page.locator('#feedbackMsg').waitFor({ state: 'visible', timeout: SLOW_BROWSER_MS });
+    await page.waitForTimeout(1_000);
+    expect(page.url()).toBe(blockUrl);
+
+    // A direct old self-override runtime message is not recognised and grants nothing.
+    const overrideReply = await popup.evaluate(
+      async ({ pageIdentity, url, domain }) => {
+        try {
+          return await chrome.runtime.sendMessage({
+            type: 'recordOverride',
+            pageIdentity,
+            url,
+            domain,
+          });
+        } catch (error) {
+          return { ok: false, error: String(error) };
+        }
+      },
+      { pageIdentity: `news.example/block/other-${run}`, url: blockedTarget, domain: 'news.example' },
+    );
+    expect((overrideReply as { ok?: boolean } | undefined)?.ok).not.toBe(true);
+
+    // A stale legacy override grant left in storage cannot open the page either.
+    await stack.worker.evaluate(
+      async ({ pageIdentity }) => {
+        await chrome.storage.local.set({
+          overrides: { [pageIdentity]: { grantedAt: new Date().toISOString() } },
+        });
+      },
+      { pageIdentity: `news.example/block/other-${run}` },
+    );
+    await page.goto(blockedTarget);
+    await page.waitForURL(/block\/block\.html\?id=/, { timeout: SLOW_BROWSER_MS });
+    await page.locator('body.ready').waitFor();
+    await expect(page.locator('#reason').textContent()).resolves.toContain("doesn't look like part of that");
     await page.close();
   });
 
@@ -153,5 +230,12 @@ describe('FocusGuard extension', () => {
 
     const badge = await stack.worker.evaluate(() => chrome.action.getBadgeText({}));
     expect(badge).toBe('');
+
+    // Legacy self-override storage is cleaned up when the session closes.
+    const leftoverOverrides = await stack.worker.evaluate(async () => {
+      const stored = await chrome.storage.local.get('overrides');
+      return stored.overrides ?? null;
+    });
+    expect(leftoverOverrides).toBeNull();
   });
 });

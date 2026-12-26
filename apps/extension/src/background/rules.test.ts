@@ -6,11 +6,13 @@ import { makeChrome } from '../test-support/fake-chrome';
 
 let fake: ReturnType<typeof makeChrome>;
 let installRules: typeof import('./rules').installRules;
+let buildRulesForPolicy: typeof import('./rules').buildRulesForPolicy;
+let rulesCoverPolicy: typeof import('./rules').rulesCoverPolicy;
 
 beforeAll(async () => {
   fake = makeChrome();
   vi.stubGlobal('chrome', fake.api);
-  ({ installRules } = await import('./rules'));
+  ({ installRules, buildRulesForPolicy, rulesCoverPolicy } = await import('./rules'));
 });
 
 afterAll(() => vi.unstubAllGlobals());
@@ -62,5 +64,31 @@ describe('installRules', () => {
   it('is not affected by planned breaks: the worker decides when to install', async () => {
     const policy = buildTestPolicy({ manualRules: [manual('a.test')], breaks: [TEST_BREAK] });
     expect(await installRules(policy)).toBe(1);
+  });
+});
+
+describe('rule conditions', () => {
+  it('blocks both top-level navigations and sub-frames', () => {
+    const rules = buildRulesForPolicy(buildTestPolicy({ manualRules: [manual('a.test')] }));
+    expect(rules).toHaveLength(1);
+    expect(rules[0]!.condition.resourceTypes).toEqual(['main_frame', 'sub_frame']);
+  });
+
+  it('anchors plain domains and treats wildcard rules as subdomains only', () => {
+    const rules = buildRulesForPolicy(
+      buildTestPolicy({ manualRules: [manual('a.test'), manual('*.b.test')] }),
+    );
+    expect(rules[0]!.condition.urlFilter).toBe('||a.test^');
+    expect(rules[1]!.condition.regexFilter).toBe(
+      '^https?://([^/]+\\.)+b\\.test(:\\d+)?([/?#]|$)',
+    );
+    expect(rules[1]!.condition.urlFilter).toBeUndefined();
+  });
+
+  it('reports truncation instead of silently degrading only at zero rules', () => {
+    const policy = buildTestPolicy({ manualRules: [manual('a.test'), manual('b.test')] });
+    expect(rulesCoverPolicy(policy, 2)).toEqual({ ok: true });
+    expect(rulesCoverPolicy(policy, 1)).toEqual({ ok: false, reason: 'rules_truncated' });
+    expect(rulesCoverPolicy(policy, 0)).toEqual({ ok: false, reason: 'rules_missing' });
   });
 });

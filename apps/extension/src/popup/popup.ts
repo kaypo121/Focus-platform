@@ -1,5 +1,6 @@
 ﻿import { BREAK_PRESETS, breakPlanLabel, type Goal, type Restriction } from '@focusguard/contracts';
 import { apiRequest } from '../shared/api';
+import { CONFIG } from '../shared/config';
 import { breakLine, finishLine, protectionLabel, sessionProgress, timeLeftLabel } from '../shared/focus-view';
 import type { PopupState, WorkerRequest, WorkerResponse } from '../shared/messages';
 
@@ -237,6 +238,15 @@ async function refresh(): Promise<void> {
   }
 }
 
+function parseLearningResources(value: string): Array<{ value: string; label?: string }> {
+  return value
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, 50)
+    .map((entry) => ({ value: entry }));
+}
+
 async function onStart(): Promise<void> {
   const goalId = el<HTMLSelectElement>('goalSelect').value;
   const durationMinutes = Number(el<HTMLSelectElement>('duration').value);
@@ -256,8 +266,10 @@ async function onStart(): Promise<void> {
       durationMinutes,
       strictness,
       restrictionIds: selectedRestrictions.map((r) => r.id),
+      learningResources: parseLearningResources(el<HTMLTextAreaElement>('learningResources').value),
       breakPlan: BREAK_PRESETS[Number(el<HTMLSelectElement>('breaks').value)] ?? null,
     });
+    el<HTMLTextAreaElement>('learningResources').value = '';
     msg.textContent = '';
     await refresh();
   } catch (error) {
@@ -325,6 +337,7 @@ function setEmergencyPanel(open: boolean): void {
 }
 
 function wire(): void {
+  el<HTMLAnchorElement>('openDashboard').href = `${CONFIG.webBaseUrl.replace(/\/$/, '')}/login`;
   const breaks = el<HTMLSelectElement>('breaks');
   breaks.append(new Option(breakPlanLabel(null), ''));
   BREAK_PRESETS.forEach((plan, index) => breaks.append(new Option(breakPlanLabel(plan), String(index))));

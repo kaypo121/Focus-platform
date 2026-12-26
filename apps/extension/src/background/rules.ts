@@ -15,7 +15,13 @@ import type { SessionPolicy } from '@focusguard/policy-schema';
 
 const BLOCK_PAGE = chrome.runtime.getURL('block/block.html');
 const RULE_ID_BASE = 1;
-const MAX_DNR_RULES = 5000;
+export const MAX_DNR_RULES = 5000;
+const BLOCKED_RESOURCE_TYPES = [
+  chrome.declarativeNetRequest.ResourceType.MAIN_FRAME,
+  // Match navigations inside iframes too, so an allowed page cannot embed a
+  // manually blocked site in a frame to bypass the network rule.
+  chrome.declarativeNetRequest.ResourceType.SUB_FRAME,
+];
 
 export type RuleSet = {
   /** All dynamic rules currently installed by FocusGuard. */
@@ -25,6 +31,38 @@ export type RuleSet = {
 
 function blockPageUrl(reason: string): string {
   return `${BLOCK_PAGE}?reason=${encodeURIComponent(reason)}`;
+}
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Rule condition for one blocked domain pattern.
+ *
+ * `domain.com` matches the apex and all subdomains (`||domain.com`).
+ * `*.domain.com` must match subdomains only, like the policy engine's
+ * domainMatches: an anchored RE2 regex is used so the apex is not over-blocked.
+ */
+function conditionForDomain(domain: string): chrome.declarativeNetRequest.RuleCondition {
+  if (domain.startsWith('*.')) {
+    const apex = domain.slice(2);
+    return {
+      regexFilter: `^https?://([^/]+\\.)+${escapeRegex(apex)}(:\\d+)?([/?#]|$)`,
+      resourceTypes: BLOCKED_RESOURCE_TYPES,
+    };
+  }
+  return {
+    // The trailing `^` anchors the host boundary so `example.com` cannot match
+    // `example.com.evil.test` while still covering subdomains and ports.
+    urlFilter: `||${domain}^`,
+    resourceTypes: BLOCKED_RESOURCE_TYPES,
+  };
+}
+
+/** Number of DNR rules the policy asks for before the browser cap is applied. */
+export function requestedRuleCount(policy: SessionPolicy): number {
+  return policy.manualRules.reduce((total, manual) => total + manual.domains.length, 0);
 }
 
 /**
@@ -39,9 +77,6 @@ export function buildRulesForPolicy(policy: SessionPolicy): chrome.declarativeNe
   for (const manual of policy.manualRules) {
     for (const domain of manual.domains) {
       if (rules.length >= MAX_DNR_RULES) break;
-      const filter = domain.startsWith('*.')
-        ? `||${domain.slice(2)}`
-        : `||${domain}`;
       rules.push({
         id: id++,
         priority: 1,
@@ -49,14 +84,23 @@ export function buildRulesForPolicy(policy: SessionPolicy): chrome.declarativeNe
           type: chrome.declarativeNetRequest.RuleActionType.REDIRECT,
           redirect: { url: blockPageUrl('manual_block') },
         },
-        condition: {
-          urlFilter: filter,
-          resourceTypes: [chrome.declarativeNetRequest.ResourceType.MAIN_FRAME],
-        },
+        condition: conditionForDomain(domain),
       });
     }
   }
   return rules;
+}
+
+/** True when the installed rules cover the whole policy without truncation. */
+export function rulesCoverPolicy(policy: SessionPolicy, rulesInstalled: number): { ok: boolean; reason?: string } {
+  const requested = requestedRuleCount(policy);
+  if (requested === 0) return { ok: true };
+  if (rulesInstalled === 0) return { ok: false, reason: 'rules_missing' };
+  const expected = Math.min(requested, MAX_DNR_RULES);
+  if (requested > MAX_DNR_RULES || rulesInstalled < expected) {
+    return { ok: false, reason: 'rules_truncated' };
+  }
+  return { ok: true };
 }
 
 /** Removes every dynamic rule FocusGuard previously installed. */

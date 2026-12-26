@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { studyStrategySchema, studyUnderstandingSchema } from '@focusguard/contracts';
+import { RateLimitService } from '../../common/rate-limit.service';
 import type { AppConfig } from '../../config/env';
+import type { ClassificationRepository } from '../classification/classification.repository';
+import type { FlagsService } from '../flags/flags.service';
 import { StudyAiService } from './study-ai.service';
 
 /**
@@ -24,13 +27,26 @@ function config(overrides: Partial<AppConfig> = {}): AppConfig {
   } as unknown as AppConfig;
 }
 
+const USER_ID = '00000000-0000-4000-8000-000000000001';
+
+function createService(cfg: AppConfig): StudyAiService {
+  const flags = {
+    getBoolean: async (_key: string, fallback: boolean) => fallback,
+  } as unknown as FlagsService;
+  const repo = {
+    getUsage: async () => ({ calls: 0, costUsd: 0 }),
+    recordUsage: async () => undefined,
+  } as unknown as ClassificationRepository;
+  return new StudyAiService(cfg, new RateLimitService(), flags, repo);
+}
+
 const DATABASE_PROMPT =
   'I need to study Database Management. I want to understand database normalization, learn 1NF, 2NF and 3NF, and practise SQL. My examination is in 2 days.';
 
 describe('StudyAiService deterministic fallback', () => {
   it('extracts the subject, objectives, deadline and restrictions from a database study prompt', async () => {
-    const service = new StudyAiService(config());
-    const outcome = await service.understand({ naturalLanguage: DATABASE_PROMPT, availableMinutesPerDay: 120 });
+    const service = createService(config());
+    const outcome = await service.understand(USER_ID, { naturalLanguage: DATABASE_PROMPT, availableMinutesPerDay: 120 });
 
     expect(outcome.degraded).toBe(true);
     expect(outcome.value.source).toBe('heuristic');
@@ -53,16 +69,16 @@ describe('StudyAiService deterministic fallback', () => {
   });
 
   it('produces a strict-contract-valid understanding even for vague input', async () => {
-    const service = new StudyAiService(config());
-    const outcome = await service.understand({ naturalLanguage: 'I want to revise something useful today.', availableMinutesPerDay: 60 });
+    const service = createService(config());
+    const outcome = await service.understand(USER_ID, { naturalLanguage: 'I want to revise something useful today.', availableMinutesPerDay: 60 });
     expect(studyUnderstandingSchema.safeParse(outcome.value).success).toBe(true);
     expect(outcome.value.learningObjectives.length).toBeGreaterThanOrEqual(1);
   });
 
   it('generates a strategy that satisfies the strategy contract', async () => {
-    const service = new StudyAiService(config());
-    const understanding = (await service.understand({ naturalLanguage: DATABASE_PROMPT, availableMinutesPerDay: 120 })).value;
-    const outcome = await service.strategize({ understanding, availableMinutesPerDay: 120 });
+    const service = createService(config());
+    const understanding = (await service.understand(USER_ID, { naturalLanguage: DATABASE_PROMPT, availableMinutesPerDay: 120 })).value;
+    const outcome = await service.strategize(USER_ID, { understanding, availableMinutesPerDay: 120 });
 
     expect(outcome.value.source).toBe('heuristic');
     expect(studyStrategySchema.safeParse(outcome.value).success).toBe(true);
@@ -74,15 +90,15 @@ describe('StudyAiService deterministic fallback', () => {
   });
 
   it('falls back to the heuristic when the LLM is disabled by the kill switch', async () => {
-    const service = new StudyAiService(config({ CLASSIFIER_PROVIDER: 'openai', CLASSIFIER_KILL_SWITCH: true }));
-    const outcome = await service.understand({ naturalLanguage: DATABASE_PROMPT, availableMinutesPerDay: 120 });
+    const service = createService(config({ CLASSIFIER_PROVIDER: 'openai', CLASSIFIER_KILL_SWITCH: true }));
+    const outcome = await service.understand(USER_ID, { naturalLanguage: DATABASE_PROMPT, availableMinutesPerDay: 120 });
     expect(outcome.degraded).toBe(true);
     expect(outcome.value.source).toBe('heuristic');
   });
 
   it('falls back when an openai provider is selected without an API key', async () => {
-    const service = new StudyAiService(config({ CLASSIFIER_PROVIDER: 'openai', CLASSIFIER_API_KEY: '' }));
-    const outcome = await service.understand({ naturalLanguage: DATABASE_PROMPT, availableMinutesPerDay: 120 });
+    const service = createService(config({ CLASSIFIER_PROVIDER: 'openai', CLASSIFIER_API_KEY: '' }));
+    const outcome = await service.understand(USER_ID, { naturalLanguage: DATABASE_PROMPT, availableMinutesPerDay: 120 });
     expect(outcome.degraded).toBe(true);
     expect(outcome.warnings.length).toBeGreaterThan(0);
   });

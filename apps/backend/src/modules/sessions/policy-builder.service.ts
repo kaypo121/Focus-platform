@@ -2,9 +2,12 @@ import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
 import {
   CATEGORY_LABELS,
+  INVALID_PAGE_IDENTITY,
+  domainMatches,
   domainsForCategory,
   isRestrictionCategory,
   normalizeHostname,
+  normalizePageIdentity,
   planBreaks,
   type BreakPlan,
 } from '@focusguard/contracts';
@@ -18,6 +21,7 @@ import { CONFIG, type AppConfig } from '../../config/env';
 import type { RestrictionRule } from '../../db/schema';
 
 export type ExtraRestriction = { kind: 'domain' | 'category'; value: string; label?: string };
+export type LearningAllowRule = { kind: 'domain' | 'page'; value: string; label?: string };
 
 export type BuildPolicyInput = {
   sessionId: string;
@@ -38,6 +42,11 @@ export type BuildPolicyInput = {
    * they are never written to the account's standing restrictions.
    */
   extraRestrictions?: ExtraRestriction[];
+  /**
+   * Legitimate learning resources chosen before the session. They become
+   * sessionRules allow rules in the signed policy and never outrank manual rules.
+   */
+  learningResources?: LearningAllowRule[];
 };
 
 /**
@@ -53,6 +62,46 @@ export class PolicyBuilderService {
 
   build(input: BuildPolicyInput): SessionPolicy {
     const breaks = input.breakPlan ? planBreaks(input.startAt, input.endAt, input.breakPlan) : [];
+    const manualRules = [
+      ...input.restrictions.map(toManualRule),
+      ...(input.extraRestrictions ?? []).map(toExtraManualRule),
+    ];
+    const isManuallyBlocked = (host: string): boolean =>
+      manualRules.some((rule) => rule.domains.some((domain) => domainMatches(host, domain)));
+    const allowDomains: string[] = [];
+    const allowPages: Array<{ pageIdentity: string; label: string }> = [];
+    const seenDomains = new Set<string>();
+    const seenPages = new Set<string>();
+    for (const resource of input.learningResources ?? []) {
+      const value = resource.value.trim();
+      if (!value) continue;
+      if (resource.kind === 'domain') {
+        const host = normalizeHostname(value);
+        // Manual blocks always win, so never sign a conflicting allow rule.
+        if (!host || isManuallyBlocked(host) || seenDomains.has(host)) continue;
+        seenDomains.add(host);
+        allowDomains.push(host);
+      } else if (resource.kind === 'page') {
+        // Use the same normalization as the policy engine so the signed
+        // pageIdentity matches exactly at evaluation time. Stored values are
+        // already scheme-less identities; raw links are still accepted here.
+        const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(value) ? value : `https://${value}`;
+        if (!/^https?:\/\//i.test(candidate)) continue;
+        const identity = normalizePageIdentity(candidate);
+        const host = normalizeHostname(identity.split('/')[0] ?? identity);
+        if (
+          identity === INVALID_PAGE_IDENTITY ||
+          identity.length > 512 ||
+          !host ||
+          isManuallyBlocked(host) ||
+          seenPages.has(identity)
+        ) {
+          continue;
+        }
+        seenPages.add(identity);
+        allowPages.push({ pageIdentity: identity, label: (resource.label?.trim() || identity).slice(0, 120) });
+      }
+    }
     return {
       schemaVersion: POLICY_SCHEMA_VERSION,
       policyVersion: input.policyVersion,
@@ -78,15 +127,15 @@ export class PolicyBuilderService {
       strictness: input.strictness,
       // Omitted, not empty, when there are no breaks, so such a policy is unchanged from before breaks existed.
       ...(breaks.length > 0 ? { breaks } : {}),
-      manualRules: [
-        ...input.restrictions.map(toManualRule),
-        ...(input.extraRestrictions ?? []).map(toExtraManualRule),
-      ],
+      manualRules,
       essential: {
         domains: this.essentialDomains(),
         urlPrefixes: ['chrome-extension://'],
       },
-      sessionRules: { allowDomains: [] },
+      sessionRules: {
+        allowDomains,
+        ...(allowPages.length > 0 ? { allowPages } : {}),
+      },
       uncertainty: { mode: 'allow_with_prompt', promptSeconds: 8 },
       classification: {
         enabled: !this.config.CLASSIFIER_KILL_SWITCH,

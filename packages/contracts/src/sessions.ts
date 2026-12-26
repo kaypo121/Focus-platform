@@ -28,16 +28,54 @@ export const COMPLETION_MODE_LABELS: Record<CompletionMode, string> = {
   combined: 'Time + task completion (capped)',
 };
 
-/** Session-scoped restriction values applied only for the life of a session. */
+/**
+ * Session-scoped rule values applied only for the life of a session.
+ *
+ * `effect: 'block'` entries are manual restrictions (identical in force to saved
+ * restrictions). `effect: 'allow'` entries are learning resources configured
+ * before the session; they become session allowlist rules in the signed policy
+ * and are always subordinate to manual restrictions. Existing persisted rows
+ * without `effect` default to `block`.
+ */
 export const sessionRestrictionSchema = z
   .object({
-    kind: z.enum(['domain', 'category']),
-    value: z.string().trim().min(1).max(253),
+    kind: z.enum(['domain', 'category', 'page']),
+    value: z.string().trim().min(1).max(512),
     label: z.string().trim().max(120).default(''),
     source: z.enum(['manual', 'ai_recommended']).default('manual'),
+    effect: z.enum(['block', 'allow']).default('block'),
+  })
+  .strict()
+  .superRefine((rule, ctx) => {
+    if (rule.effect === 'allow' && rule.kind === 'category') {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Learning resources must be a domain or a specific page.',
+        path: ['kind'],
+      });
+    }
+    if (rule.effect === 'block' && rule.kind === 'page') {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Session blocks must be a domain or a category.',
+        path: ['kind'],
+      });
+    }
+    if (rule.kind === 'category' && rule.value.length > 253) {
+      ctx.addIssue({ code: 'custom', message: 'Restriction value is too long.', path: ['value'] });
+    }
+  });
+export type SessionRestriction = z.infer<typeof sessionRestrictionSchema>;
+
+/** A legitimate learning resource the user configures before a session starts. */
+export const learningResourceSchema = z
+  .object({
+    /** A website domain or a full http(s) URL. The server normalises it. */
+    value: z.string().trim().min(1).max(2048),
+    label: z.string().trim().max(120).default(''),
   })
   .strict();
-export type SessionRestriction = z.infer<typeof sessionRestrictionSchema>;
+export type LearningResource = z.infer<typeof learningResourceSchema>;
 
 export const ACTIVITY_TYPES = [
   'study',
@@ -77,6 +115,8 @@ export const prepareSessionRequestSchema = z.object({
   restrictionIds: z.array(z.string().uuid()).max(100).default([]),
   /** Session-scoped restriction values (e.g. AI-recommended). */
   extraRestrictions: z.array(sessionRestrictionSchema).max(50).default([]),
+  /** Explicit learning resources allowed for this session (never overrides manual blocks). */
+  learningResources: z.array(learningResourceSchema).max(50).default([]),
   completionMode: z.enum(COMPLETION_MODES).default('fixed_duration'),
   maxDurationMinutes: z.number().int().min(MIN_DURATION_MINUTES).max(MAX_DURATION_MINUTES).optional(),
   /** Breaks chosen before the commitment (ADR-0015). Absent or null means none. */
@@ -85,7 +125,7 @@ export const prepareSessionRequestSchema = z.object({
 }).superRefine((value, ctx) => {
   if (!value.goalId && !value.activity) {
     ctx.addIssue({
-      code: z.ZodIssueCode.custom,
+      code: 'custom',
       message: 'Select an activity or goal before starting a session.',
       path: ['activity'],
     });
@@ -132,6 +172,9 @@ export const prepareSessionResponseSchema = z.object({
     expectedEndAt: z.string(),
     strictness: z.enum(STRICTNESS_LEVELS),
     restrictions: z.array(z.object({ kind: z.enum(['domain', 'category']), value: z.string(), label: z.string() })),
+    learningResources: z
+      .array(z.object({ kind: z.enum(['domain', 'page']), value: z.string(), label: z.string() }))
+      .default([]),
     warnings: z.array(z.string()),
   }),
   serverTime: z.string(),
@@ -140,7 +183,7 @@ export type PrepareSessionResponse = z.infer<typeof prepareSessionResponseSchema
 
 export const startSessionResponseSchema = z.object({
   session: sessionSchema,
-  policy: z.record(z.unknown()),
+  policy: z.record(z.string(), z.unknown()),
   signature: z.string(),
   keyId: z.string(),
   serverTime: z.string(),
@@ -155,7 +198,7 @@ export type SessionActionResponse = z.infer<typeof sessionActionResponseSchema>;
 
 export const activeSessionResponseSchema = z.object({
   session: sessionSchema.nullable(),
-  policy: z.record(z.unknown()).nullable(),
+  policy: z.record(z.string(), z.unknown()).nullable(),
   signature: z.string().nullable(),
   keyId: z.string().nullable(),
   serverTime: z.string(),
@@ -204,6 +247,15 @@ export const completeSessionRequestSchema = z.object({
   reason: z.enum(['elapsed', 'device_reported']),
 });
 export type CompleteSessionRequest = z.infer<typeof completeSessionRequestSchema>;
+
+/** Response to reporting the study objective done on a task/combined session. */
+export const taskCompletionResponseSchema = z.object({
+  completed: z.boolean(),
+  session: sessionSchema,
+  message: z.string(),
+  serverTime: z.string(),
+});
+export type TaskCompletionResponse = z.infer<typeof taskCompletionResponseSchema>;
 
 /** Valid lifecycle transitions. Anything else is rejected by the service. */
 export const ALLOWED_TRANSITIONS: Record<SessionStatus, readonly SessionStatus[]> = {

@@ -11,7 +11,7 @@
  */
 import { generateKeyPairSync } from 'node:crypto';
 import { randomBytes } from 'node:crypto';
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 
@@ -51,7 +51,12 @@ function upsert(file, entries) {
     if (re.test(text)) text = text.replace(re, line);
     else text = `${text}${text.endsWith('\n') || text === '' ? '' : '\n'}${line}\n`;
   }
-  writeFileSync(file, text, 'utf8');
+  writeFileSync(file, text, { encoding: 'utf8', mode: 0o600 });
+  try {
+    chmodSync(file, 0o600);
+  } catch {
+    // Best effort on filesystems that do not support POSIX modes (e.g. Windows).
+  }
   console.log(`updated ${file}`);
 }
 
@@ -83,9 +88,10 @@ for (const key of ['JWT_ACCESS_SECRET', 'REFRESH_TOKEN_PEPPER']) {
   if (current.length < 32 || current.startsWith('replace-with')) authSecrets[key] = randomBytes(48).toString('hex');
 }
 
+// The private signing key belongs only in the backend env file. The root env
+// keeps the public verification key and shared auth secrets.
 upsert(rootEnv, {
   POLICY_SIGNING_KEY_ID: values.POLICY_SIGNING_KEY_ID,
-  POLICY_SIGNING_PRIVATE_KEY: values.POLICY_SIGNING_PRIVATE_KEY,
   POLICY_SIGNING_PUBLIC_KEY: values.POLICY_SIGNING_PUBLIC_KEY,
   ...authSecrets,
 });

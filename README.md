@@ -167,6 +167,9 @@ Focus-platform/
 ```bash
 # 1. Environment
 cp .env.example .env
+# Replace the database password placeholders in .env (POSTGRES_PASSWORD,
+# APP_DATABASE_PASSWORD and the matching URLs). Both roles are provisioned
+# locally; the API connects as the non-superuser focusguard_app role.
 # Generate the Ed25519 signing keypair AND the JWT/refresh secrets (the template
 # placeholders are not valid). This writes apps/backend/.env, apps/extension/.env
 # and updates the root .env. Existing real secrets are never overwritten.
@@ -177,8 +180,9 @@ pnpm install
 docker compose up -d
 
 # 3. Database
-pnpm db:migrate
-pnpm db:seed        # optional demo account, credentials printed once
+pnpm db:migrate              # applies migrations as MIGRATION_DATABASE_URL
+pnpm db:provision-app-role   # sets the app role password from APP_DATABASE_PASSWORD
+pnpm db:seed                 # optional demo account, credentials printed once
 
 # 4. Run everything (packages + backend :4000 + web :3000 + extension watch)
 pnpm dev
@@ -206,12 +210,12 @@ Sign in inside the extension popup with the same account, then start a session e
 
 ## Production deployment and web install
 
-1. **Database.** Provision managed PostgreSQL (Neon works). Set `DATABASE_URL`.
+1. **Database.** Provision managed PostgreSQL (Neon works). Set `MIGRATION_DATABASE_URL` (admin/owner) for migrations and `DATABASE_URL` to a non-superuser application role without `BYPASSRLS`. Set `APP_DATABASE_USER`/`APP_DATABASE_PASSWORD` and run `pnpm db:provision-app-role` after migrations to set its credentials and DML-only grants.
 2. **Secrets.** Run `pnpm keys:generate` (without `--write`) to print a signing keypair, and generate `JWT_ACCESS_SECRET` and `REFRESH_TOKEN_PEPPER` with `node -e "console.log(require('crypto').randomBytes(48).toString('hex'))"`. Store them in the host's secret store, never in the repository.
 3. **Backend image.** `docker build -f apps/backend/Dockerfile -t focusguard-api .` Set `NODE_ENV=production`, `CORS_ORIGINS` (the dashboard origin plus `chrome-extension://*`), `API_PUBLIC_URL` and `WEB_PUBLIC_URL`. The container does not migrate on start: run `pnpm db:migrate` (or `docker run --rm <image> pnpm --filter @focusguard/backend db:migrate`) as a release step. `GET /api/v1/health` is the readiness probe.
 4. **AI provider.** Set `CLASSIFIER_PROVIDER` (`openai` needs `CLASSIFIER_API_KEY`; production boot fails without it), `CLASSIFIER_MODEL`, `CLASSIFIER_BASE_URL`, and the budget variables. With no provider reachable the product still enforces manual rules and treats pages as uncertain (allowed with a prompt).
 5. **Dashboard image.** `docker build -f apps/web/Dockerfile --build-arg NEXT_PUBLIC_BACKEND_URL=https://api.example.com -t focusguard-web .` The backend URL is fixed at build time.
-6. **Extension.** Set `VITE_API_BASE_URL` (your public API URL) and `VITE_POLICY_PUBLIC_KEYS` (`{"<keyId>":"<publicKeyHex>"}`) in `apps/extension/.env`, then `pnpm --filter @focusguard/extension build`. Zip the *contents* of `apps/extension/dist` for the Chrome Web Store, or share the folder for "Load unpacked". Keep the extension's public keys in step with the backend signing key (key rotation: keep the previous public key in the keyring).
+6. **Extension.** Set `VITE_API_BASE_URL` (your public API URL), `VITE_WEB_BASE_URL` (your dashboard URL) and `VITE_POLICY_PUBLIC_KEYS` (`{"<keyId>":"<publicKeyHex>"}`) in `apps/extension/.env`, then `pnpm --filter @focusguard/extension build`. Zip the *contents* of `apps/extension/dist` for the Chrome Web Store, or share the folder for "Load unpacked". Keep the extension's public keys in step with the backend signing key (key rotation: keep the previous public key in the keyring).
 
 ---
 
@@ -221,7 +225,7 @@ Copied from [`.env.example`](.env.example). Important groups:
 
 | Group | Variables |
 |---|---|
-| Database | `DATABASE_URL` |
+| Database | `DATABASE_URL` (app role), `MIGRATION_DATABASE_URL` (migrations/admin), `APP_DATABASE_USER`, `APP_DATABASE_PASSWORD`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` (local compose) |
 | API | `API_PORT`, `API_PUBLIC_URL`, `WEB_PUBLIC_URL`, `CORS_ORIGINS` |
 | Auth | `JWT_ACCESS_SECRET`, `REFRESH_TOKEN_PEPPER`, `ACCESS_TOKEN_TTL_SECONDS`, `REFRESH_TOKEN_TTL_DAYS` |
 | Policy signing | `POLICY_SIGNING_KEY_ID`, `POLICY_SIGNING_PRIVATE_KEY`, `POLICY_SIGNING_PUBLIC_KEY`, `POLICY_PREVIOUS_SIGNING_KEY_ID`, `POLICY_PREVIOUS_SIGNING_PUBLIC_KEY` |
@@ -231,7 +235,7 @@ Copied from [`.env.example`](.env.example). Important groups:
 | Retention | `ACTIVITY_RETENTION_DAYS` (ADR-0010), `CLASSIFICATION_CACHE_TTL_DAYS` |
 | Observability | `SENTRY_DSN`, `LOG_LEVEL` |
 | Web | `BACKEND_URL` |
-| Extension (build only) | `VITE_API_BASE_URL`, `VITE_POLICY_PUBLIC_KEYS` |
+| Extension (build only) | `VITE_API_BASE_URL`, `VITE_WEB_BASE_URL`, `VITE_POLICY_PUBLIC_KEYS` |
 
 `apps/backend/src/config/env.ts` loads `apps/backend/.env` first, then the repository-root `.env`, without overriding platform variables. The extension build reads `apps/extension/.env` and injects values with esbuild `define`.
 
@@ -289,9 +293,10 @@ The heuristic provider is a **deterministic, non-LLM** fallback:
 PostgreSQL is the single source of truth: UUID primary keys, UTC timestamps (`timestamptz`), Drizzle ORM, committed SQL migrations in `apps/backend/drizzle`.
 
 ```bash
-pnpm db:generate   # after editing apps/backend/src/db/schema.ts
-pnpm db:migrate    # apply migrations
-pnpm db:seed       # optional demo data (prints credentials once)
+pnpm db:generate             # after editing apps/backend/src/db/schema.ts
+pnpm db:migrate              # apply migrations (admin role)
+pnpm db:provision-app-role   # set/refresh app role password and DML-only grants
+pnpm db:seed                 # optional demo data (prints credentials once)
 ```
 
 Migrations committed so far:
@@ -306,6 +311,7 @@ Migrations committed so far:
 | `0005_task_plans_multidevice.sql` | Task plans / multi-device support |
 | `0006_study_mode.sql` | Study Focus Mode (objectives, study metadata) |
 | `0007_session_breaks.sql` | Planned breaks (the plan chosen before commit) |
+| `0008_least_privilege_app_role_and_fk_indexes.sql` | Non-superuser app role (DML-only grants) and missing FK indexes |
 
 **Database-enforced invariants** (from `0001_hardening.sql` / `0002_account_deletion.sql`):
 

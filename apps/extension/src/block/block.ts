@@ -6,12 +6,14 @@ import { STORAGE_KEYS } from '../shared/storage-keys';
 /**
  * Pause page controller.
  *
- * Shown in place of a page that is set aside for the session. The rules are
- * unchanged: a manual block has no bypass, an AI block has a one-click, logged
- * override. What this page changes is the footing. It leads with the user's
- * own goal and how far through they are, says why in plain words, and makes
- * returning to work the main action. It follows the session by itself: when a
- * planned break begins, or the session ends, the page opens up without a reload.
+ * Shown in place of a page that is set aside for the session. There is no
+ * self-unlock: a blocked page stays closed for the whole session, whether the
+ * block came from a manual rule or the classifier. "Wrong call? Tell us" sends
+ * feedback for future configurations without opening the page. It leads with
+ * the user's own goal and how far through they are, says why in plain words,
+ * and makes returning to work the main action. It follows the session by
+ * itself: when a planned break begins, or the session ends, the page opens up
+ * without a reload.
  */
 
 const RING_LENGTH = 2 * Math.PI * 88;
@@ -37,7 +39,7 @@ function params(): URLSearchParams {
 
 async function loadContext(): Promise<BlockContext | null> {
   const id = params().get('id');
-  if (id) {
+  if (id && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
     const context = await loadBlockContext(id);
     if (context) return context;
   }
@@ -121,7 +123,7 @@ function renderPause(context: BlockContext | null, view: EnforcementView | null)
     el('note').textContent = `${opens} You put it on that list, so it stays closed until then.${nextBreak}`;
   } else if (context) {
     el('reason').textContent = `${site} doesn't look like part of that right now.`;
-    el('note').textContent = `${opens} If this page is part of your goal, open it. The choice is saved in your session history.${nextBreak}`;
+    el('note').textContent = `${opens} If it is a legitimate learning resource, add it before your next session.${nextBreak}`;
   } else {
     el('reason').textContent = 'This page is set aside until your session ends.';
     el('note').textContent = `${opens}${nextBreak}`;
@@ -131,9 +133,8 @@ function renderPause(context: BlockContext | null, view: EnforcementView | null)
   why.hidden = !(context?.aiBlock && context.detail);
   why.textContent = context?.detail ? `How it was read: ${context.detail}` : '';
 
-  // Manual blocks are never bypassable during an active session.
-  el('overrideBtn').hidden = !context || context.manual;
-  el('fine').hidden = !context;
+  // "Wrong call? Tell us" is feedback for classifier blocks only; it never unlocks.
+  el('fine').hidden = !context || Boolean(context.manual);
 
   if (view?.activeSessionId) {
     el('ring').hidden = false;
@@ -161,7 +162,6 @@ function renderBreak(context: BlockContext | null, view: EnforcementView): void 
   el('reason').textContent = `Blocking comes back by itself at ${clockTime(view.breakEndsAt)}.`;
   el('why').hidden = true;
   el('note').textContent = '';
-  el('overrideBtn').hidden = true;
   el('fine').hidden = true;
   el('backBtn').textContent = context?.targetUrl ? `Continue to ${context.domain || 'the page'}` : 'Go back';
 }
@@ -181,7 +181,6 @@ function renderFinished(context: BlockContext | null): void {
   el('reason').textContent = context ? 'Everything is open again.' : '';
   el('why').hidden = true;
   el('note').textContent = '';
-  el('overrideBtn').hidden = true;
   el('fine').hidden = true;
   el('backBtn').textContent = context?.targetUrl ? `Continue to ${context.domain || 'the page'}` : 'Go back';
 }
@@ -206,6 +205,12 @@ async function leave(): Promise<void> {
 }
 
 void (async () => {
+  // The block page is web-accessible for DNR redirects; never render it inside
+  // a page's iframe where it could be used for UI redressing or clickjacking.
+  if (window.top !== window.self) {
+    document.body.replaceChildren();
+    return;
+  }
   const [context, view] = await Promise.all([loadContext(), loadView()]);
   let mode = render(context, view);
 
@@ -236,30 +241,19 @@ void (async () => {
 
   if (!context) return;
 
-  el('overrideBtn').addEventListener('click', async () => {
-    try {
-      await callWorker({ type: 'recordOverride', pageIdentity: context.pageIdentity, url: context.targetUrl, domain: context.domain });
-    } catch {
-      // best effort
-    }
-    // Open the original page in this tab after recording the override.
-    location.replace(context.targetUrl);
-  });
-
-  el('feedbackBtn').addEventListener('click', async () => {
-    try {
-      await callWorker({
-        type: 'recordFeedback',
-        pageIdentity: context.pageIdentity,
-        url: context.targetUrl,
-        domain: context.domain,
-        classifierDecision: 'block',
-        userLabel: 'relevant',
-      });
-    } catch {
-      // best effort
-    }
+  el('feedbackBtn').addEventListener('click', () => {
+    // Acknowledge right away; sending feedback is best effort and never unlocks.
     el('feedbackMsg').hidden = false;
     el('feedbackBtn').hidden = true;
+    void callWorker({
+      type: 'recordFeedback',
+      pageIdentity: context.pageIdentity,
+      url: context.targetUrl,
+      domain: context.domain,
+      classifierDecision: 'block',
+      userLabel: 'relevant',
+    }).catch(() => {
+      // best effort
+    });
   });
 })();

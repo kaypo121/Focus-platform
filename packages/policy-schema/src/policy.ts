@@ -58,14 +58,24 @@ export const essentialRulesSchema = z
   })
   .strict();
 
+export const sessionPageAllowRuleSchema = z
+  .object({
+    /** Normalized page identity (host + path, query only for YouTube video ids). */
+    pageIdentity: z.string().min(1).max(512),
+    label: z.string().min(1).max(120),
+  })
+  .strict();
+export type SessionPageAllowRule = z.infer<typeof sessionPageAllowRuleSchema>;
+
 export const sessionRulesSchema = z
   .object({
     /**
-     * Reserved for goal-specific allowlists (a P1 feature). The MVP always
-     * ships an empty array; the field exists so adding the feature later does
-     * not change the signed policy format.
+     * Goal-specific allowlist configured before the session starts. Manual
+     * rules are evaluated first, so an allowlist can never reopen a manual block.
      */
     allowDomains: z.array(z.string().min(1).max(253)).max(100),
+    /** Exact page allowlist so a shared platform is not allowed wholesale. */
+    allowPages: z.array(sessionPageAllowRuleSchema).max(100).optional(),
   })
   .strict();
 

@@ -40,6 +40,7 @@ export function clearTokens(): void {
   localStorage.removeItem(REFRESH_KEY);
   localStorage.removeItem(ACCESS_EXP_KEY);
   localStorage.removeItem(REFRESH_EXP_KEY);
+  localStorage.removeItem('fg.user');
 }
 
 export function getAccessToken(): string | null {
@@ -61,6 +62,11 @@ type RequestOptions = {
 
 async function buildUrl(path: string, query?: RequestOptions['query']): Promise<string> {
   const base = BACKEND_URL.replace(/\/$/, '');
+  const baseUrl = new URL(base);
+  const localHosts = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+  if (baseUrl.protocol !== 'https:' && !localHosts.has(baseUrl.hostname)) {
+    throw new Error('The FocusGuard API URL must use HTTPS.');
+  }
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   const prefixedPath = normalizedPath.startsWith(API_PREFIX) ? normalizedPath : `${API_PREFIX}${normalizedPath}`;
   const url = new URL(`${base}${prefixedPath}`);

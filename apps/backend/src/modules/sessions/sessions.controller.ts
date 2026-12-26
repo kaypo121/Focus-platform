@@ -2,6 +2,7 @@
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { z } from 'zod';
 import {
+  ENFORCEMENT_STATUSES,
   completeSessionRequestSchema,
   emergencyExitRequestSchema,
   prepareSessionRequestSchema,
@@ -17,6 +18,11 @@ import { SessionsService } from './sessions.service';
 
 const deviceQuerySchema = z.object({ deviceId: z.string().uuid().optional() });
 const taskCompletionSchema = z.object({ deviceId: z.string().uuid() });
+const acknowledgeSchema = z.object({
+  deviceId: z.string().uuid(),
+  policyVersion: z.coerce.number().int().min(0).max(1_000_000),
+  enforcementStatus: z.enum(ENFORCEMENT_STATUSES),
+});
 const historyQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(50).optional(),
   cursor: z.string().max(200).optional(),
@@ -77,7 +83,8 @@ export class SessionsController {
   acknowledge(
     @CurrentUser() user: AuthenticatedUser,
     @Param('id', new ParseUUIDPipe()) id: string,
-    @Body() body: { deviceId: string; policyVersion: number; enforcementStatus: string },
+    @Body(new ZodValidationPipe(acknowledgeSchema))
+    body: { deviceId: string; policyVersion: number; enforcementStatus: string },
   ) {
     return this.sessions.acknowledge(user.id, id, body);
   }

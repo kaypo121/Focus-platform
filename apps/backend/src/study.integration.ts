@@ -153,6 +153,7 @@ describe('Study Focus Mode journey', () => {
         completionMode: 'fixed_duration',
         restrictionIds: [restrictionRes.body.id],
         extraRestrictions: [{ kind: 'category', value: 'streaming', label: 'Streaming', source: 'ai_recommended' }],
+        learningResources: [{ value: 'study.example', label: 'Study docs' }],
         deviceId,
       })
       .expect(200);
@@ -160,6 +161,9 @@ describe('Study Focus Mode journey', () => {
     expect(prepared.session.status).toBe('configuring');
     expect(prepared.understanding?.subject).toBe('Database Management');
     expect(prepared.appliedRestrictions).toHaveLength(1);
+    expect(prepared.learningResources).toEqual([
+      { kind: 'domain', value: 'study.example', label: 'Study docs' },
+    ]);
     const sessionId = prepared.session.id;
 
     // 6. Commit: the server signs an immutable policy snapshot.
@@ -180,6 +184,8 @@ describe('Study Focus Mode journey', () => {
     const streamingRule = policy.manualRules.find((rule) => rule.value === 'streaming');
     expect(streamingRule).toBeDefined();
     expect(streamingRule!.domains).toContain('netflix.com');
+    // Learning resources configured before the session become session allow rules.
+    expect(policy.sessionRules.allowDomains).toContain('study.example');
 
     // 7a. A manually blocked site is blocked regardless of AI.
     const instagram = await api
@@ -241,6 +247,19 @@ describe('Study Focus Mode journey', () => {
       })
       .expect(201);
     expect((ytComedy.body as ClassifyResponse).decision).toBe('block');
+
+    // 7e. A configured learning resource is allowed deterministically, without an AI call.
+    const learningResource = await api
+      .post('/api/v1/classify')
+      .set(headers)
+      .send({
+        sessionId,
+        deviceId,
+        signal: { url: 'https://study.example/database-normalization', title: 'Database normalization notes' },
+      })
+      .expect(201);
+    expect((learningResource.body as ClassifyResponse).decision).toBe('allow');
+    expect((learningResource.body as ClassifyResponse).reasonCode).toBe('session_rule_allow');
 
     // 8. Session-scoped restrictions never touch the standing restriction list.
     const standing = await api.get('/api/v1/restrictions').set(headers).expect(200);
@@ -331,6 +350,16 @@ describe('Study Focus Mode journey', () => {
     expect(doneRes.body.completed).toBe(true);
     expect(doneRes.body.session.status).toBe('completed');
     expect(doneRes.body.session.completedReason).toBe('task_completed');
+
+    // A retried report after completion is idempotent and keeps the same row.
+    const duplicateDoneRes = await api
+      .post(`/api/v1/sessions/${prepared.session.id}/task-completion`)
+      .set(headers)
+      .send({ deviceId })
+      .expect(200);
+    expect(duplicateDoneRes.body.completed).toBe(true);
+    expect(duplicateDoneRes.body.session.id).toBe(prepared.session.id);
+    expect(duplicateDoneRes.body.session.taskCompletedAt).toBe(doneRes.body.session.taskCompletedAt);
 
     const reportRes = await api
       .get(`/api/v1/study/sessions/${prepared.session.id}/report`)

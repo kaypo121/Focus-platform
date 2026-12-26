@@ -26,22 +26,21 @@ async function bootstrap(): Promise<void> {
 
   app.use(
     helmet({
-      // The Swagger UI ships inline scripts; the API itself serves JSON only.
-      contentSecurityPolicy: false,
+      // Swagger UI ships inline scripts and is served only outside production.
+      contentSecurityPolicy: config.NODE_ENV === 'production' ? undefined : false,
       crossOriginResourcePolicy: { policy: 'cross-origin' },
     }),
   );
-  app.getHttpAdapter().getInstance().set('trust proxy', 1);
+  app
+    .getHttpAdapter()
+    .getInstance()
+    .set('trust proxy', config.TRUST_PROXY_HOPS > 0 ? config.TRUST_PROXY_HOPS : false);
 
   const allowedOrigins = config.corsOrigins;
   app.enableCors({
     origin: (origin: string | undefined, callback: (err: Error | null, allow?: boolean) => void) => {
       if (!origin) return callback(null, true); // extension service workers / curl
-      const allowed = allowedOrigins.some((rule) => {
-        if (rule === '*') return true;
-        if (rule.endsWith('*')) return origin.startsWith(rule.slice(0, -1));
-        return rule === origin;
-      });
+      const allowed = allowedOrigins.some((rule) => originAllowed(origin, rule));
       // Disallowed origins just get no CORS headers (the browser blocks them); throwing here caused a 500.
       callback(null, allowed);
     },
@@ -74,12 +73,28 @@ async function bootstrap(): Promise<void> {
     .addTag('flags')
     .addTag('health')
     .build();
-  const document = SwaggerModule.createDocument(app, swaggerConfig);
-  SwaggerModule.setup('api/docs', app, document);
+  if (config.NODE_ENV !== 'production') {
+    const document = SwaggerModule.createDocument(app, swaggerConfig);
+    SwaggerModule.setup('api/docs', app, document);
+  }
 
   await app.listen(config.API_PORT);
   logger.log(`FocusGuard API listening on ${config.API_PUBLIC_URL} (${config.NODE_ENV})`);
   logger.log(`Classifier provider: ${config.CLASSIFIER_PROVIDER} / ${config.CLASSIFIER_MODEL}`);
+}
+
+/** Exact origins by default; only Chrome extension ids and explicit subdomain wildcards are special-cased. */
+function originAllowed(origin: string, rule: string): boolean {
+  if (rule === '*') return false;
+  if (rule === 'chrome-extension://*') return /^chrome-extension:\/\/[a-p]{32}$/.test(origin);
+  if (rule.startsWith('https://*.') || rule.startsWith('http://*.')) {
+    const scheme = rule.slice(0, rule.indexOf('://') + 3);
+    const suffix = rule.slice(scheme.length + 1);
+    if (!origin.startsWith(scheme)) return false;
+    const host = origin.slice(scheme.length).toLowerCase();
+    return host.endsWith(suffix) && host.length > suffix.length;
+  }
+  return rule === origin;
 }
 
 bootstrap().catch((error) => {

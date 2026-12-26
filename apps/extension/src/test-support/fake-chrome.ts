@@ -29,7 +29,7 @@ export function makeChrome() {
       },
       declarativeNetRequest: {
         RuleActionType: { REDIRECT: 'redirect' },
-        ResourceType: { MAIN_FRAME: 'main_frame' },
+        ResourceType: { MAIN_FRAME: 'main_frame', SUB_FRAME: 'sub_frame' },
         getDynamicRules: async () => [...rules],
         updateDynamicRules: async ({ removeRuleIds = [], addRules = [] }: { removeRuleIds?: number[]; addRules?: Array<{ id: number }> }) => {
           updates.push({ removeRuleIds, addRules });

@@ -4,7 +4,7 @@
  * side narrow on `type`.
  */
 
-import type { BreakPlan } from '@focusguard/contracts';
+import { breakPlanSchema, type BreakPlan } from '@focusguard/contracts';
 
 export type PageSignals = {
   url: string;
@@ -76,10 +76,9 @@ export type WorkerRequest =
   | { type: 'getEnforcementView' }
   /** Same view without the server round trip; for pages that poll (the pause page). */
   | { type: 'peekEnforcementView' }
-  | { type: 'startSession'; goalId: string; durationMinutes: number; strictness: 'normal' | 'strict'; restrictionIds: string[]; breakPlan?: BreakPlan | null }
+  | { type: 'startSession'; goalId: string; durationMinutes: number; strictness: 'normal' | 'strict'; restrictionIds: string[]; learningResources?: Array<{ value: string; label?: string }>; breakPlan?: BreakPlan | null }
   | { type: 'emergencyExit'; reasonCategory: string; reason: string }
   | { type: 'classifyPage'; signals: PageSignals }
-  | { type: 'recordOverride'; pageIdentity: string; url: string; domain: string }
   | { type: 'recordFeedback'; pageIdentity: string; url: string; domain: string; classifierDecision: 'allow' | 'block' | 'uncertain'; userLabel: 'relevant' | 'irrelevant'; note?: string }
   | { type: 'flushEvents' }
   | { type: 'heartbeat' }
@@ -100,15 +99,106 @@ export type BlockContext = {
   goalTitle: string;
   goalDescription: string;
   strictness: 'normal' | 'strict';
-  /** True when the block came from an explicit manual rule (no AI override). */
+  /** True when the block came from an explicit manual rule. */
   manual: boolean;
-  /** True when the block came from the AI classifier (override allowed). */
+  /** True when the block came from the AI classifier ("Wrong call? Tell us" available). */
   aiBlock: boolean;
   pageIdentity: string;
   domain: string;
   targetUrl: string;
 };
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isBoundedString(value: unknown, max: number, min = 0): value is string {
+  return typeof value === 'string' && value.length >= min && value.length <= max;
+}
+
+function isPageSignals(value: unknown): value is PageSignals {
+  if (!isRecord(value)) return false;
+  if (!isBoundedString(value.url, 2048)) return false;
+  if (value.title !== undefined && !isBoundedString(value.title, 300)) return false;
+  if (value.textExtract !== undefined && !isBoundedString(value.textExtract, 1200)) return false;
+  if (value.video !== undefined) {
+    if (!isRecord(value.video)) return false;
+    const video = value.video;
+    if (video.videoId !== undefined && !isBoundedString(video.videoId, 32)) return false;
+    if (video.title !== undefined && !isBoundedString(video.title, 300)) return false;
+    if (video.channel !== undefined && !isBoundedString(video.channel, 160)) return false;
+    if (video.description !== undefined && !isBoundedString(video.description, 600)) return false;
+  }
+  return true;
+}
+
+function isBreakPlanOrNull(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  return breakPlanSchema.safeParse(value).success;
+}
+
+/**
+ * Structural validation of every runtime message. The type field alone is not
+ * enough: handlers rely on these shapes, and a malformed message from another
+ * extension context must be rejected before it reaches them.
+ */
 export function isWorkerRequest(value: unknown): value is WorkerRequest {
-  return typeof value === 'object' && value !== null && 'type' in value;
+  if (!isRecord(value) || typeof value.type !== 'string') return false;
+  switch (value.type) {
+    case 'signIn':
+      return isBoundedString(value.email, 254, 1) && isBoundedString(value.password, 128, 1);
+    case 'getPopupState':
+    case 'getEnforcementView':
+    case 'peekEnforcementView':
+    case 'flushEvents':
+    case 'heartbeat':
+    case 'closeTab':
+    case 'dismissFinished':
+    case 'unlocked':
+      return true;
+    case 'startSession':
+      return (
+        typeof value.goalId === 'string' &&
+        value.goalId.length > 0 &&
+        value.goalId.length <= 64 &&
+        typeof value.durationMinutes === 'number' &&
+        Number.isFinite(value.durationMinutes) &&
+        (value.strictness === 'normal' || value.strictness === 'strict') &&
+        Array.isArray(value.restrictionIds) &&
+        value.restrictionIds.length <= 100 &&
+        value.restrictionIds.every((id) => isBoundedString(id, 64, 1)) &&
+        (value.learningResources === undefined ||
+          (Array.isArray(value.learningResources) &&
+            value.learningResources.length <= 50 &&
+            value.learningResources.every(
+              (resource) =>
+                isRecord(resource) &&
+                isBoundedString(resource.value, 2048, 1) &&
+                (resource.label === undefined || isBoundedString(resource.label, 120)),
+            ))) &&
+        isBreakPlanOrNull(value.breakPlan)
+      );
+    case 'emergencyExit':
+      return (
+        isBoundedString(value.reasonCategory, 64, 1) &&
+        isBoundedString(value.reason, 500, 1)
+      );
+    case 'classifyPage':
+      return isPageSignals(value.signals);
+    case 'recordFeedback':
+      return (
+        isBoundedString(value.pageIdentity, 512) &&
+        isBoundedString(value.url, 2048, 1) &&
+        isBoundedString(value.domain, 253) &&
+        (value.classifierDecision === 'allow' ||
+          value.classifierDecision === 'block' ||
+          value.classifierDecision === 'uncertain') &&
+        (value.userLabel === 'relevant' || value.userLabel === 'irrelevant') &&
+        (value.note === undefined || isBoundedString(value.note, 500))
+      );
+    case 'getBlockContext':
+      return isBoundedString(value.url, 2048);
+    default:
+      return false;
+  }
 }

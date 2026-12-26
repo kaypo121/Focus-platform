@@ -54,7 +54,7 @@ Kinds: `domain` (normalised hostname) and `category` (`social_media`, `games`, `
 
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/sessions/prepare` | Body: `goalId`, `durationMinutes` (5–480), `strictness`, `restrictionIds[]`, optional `breakPlan` (`{ focusMinutes: 15–120, breakMinutes: 3–30 }`, ADR-0015), `deviceId`. Creates a `configuring` session and returns a full preview + warnings. |
+| POST | `/sessions/prepare` | Body: `goalId`, `durationMinutes` (5–480), `strictness`, `restrictionIds[]`, optional `extraRestrictions[]` (`effect: 'block'` by default; `'allow'` entries become learning resources), optional `learningResources[]` (`{ value, label? }`: a bare domain or full page link, ADR-0017), optional `breakPlan` (`{ focusMinutes: 15–120, breakMinutes: 3–30 }`, ADR-0015), `deviceId`. Creates a `configuring` session and returns a full preview (including normalised `learningResources` and conflict warnings) + warnings. |
 | POST | `/sessions/:id/start` | Commits transactionally, builds and signs the policy at policy version 1, returns session + policy + signature + keyId. Idempotent for an already-active session. |
 | GET | `/sessions/active?deviceId=` | Returns the active session and signed policy, finalising it first if the committed end time passed. |
 | GET | `/sessions/:id` | Session detail. |
@@ -80,7 +80,7 @@ Lifecycle: `configuring → ready|active → completed|unlocked`. The database e
   "strictness": "strict",
   "manualRules": [{ "id": "…", "kind": "category", "value": "games", "domains": ["…"], "label": "Games" }],
   "essential": { "domains": ["localhost"], "urlPrefixes": ["chrome-extension://"] },
-  "sessionRules": { "allowDomains": [] },
+  "sessionRules": { "allowDomains": [], "allowPages": [{ "pageIdentity": "youtube.com/watch?v=…", "label": "Lecture" }] },
   "uncertainty": { "mode": "allow_with_prompt", "promptSeconds": 8 },
   "classification": { "enabled": true, "minConfidence": 0.6 },
   "issuedAt": "…",
@@ -124,7 +124,7 @@ These are behavioural indicators, explicitly not productivity scores.
 ## Flags and health
 
 `GET /flags` — classifier enabled/provider/model/kill switch, cooldown seconds.
-`GET /health` — public readiness with database latency and classifier status.
+`GET /health` — public readiness with database status and server time only (rate limited; provider, environment and latency details are not exposed).
 
 ## Authorisation rules
 

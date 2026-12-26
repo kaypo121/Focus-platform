@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import type {
@@ -34,12 +34,34 @@ import {
   breakPlanLabel,
 } from '@focusguard/contracts';
 import { apiRequest, ApiError } from '@/lib/api';
+import { useAuth } from '@/lib/auth';
 import { strictnessLabel } from '@/lib/labels';
 import { useRequireAuth, AuthLoading } from '@/lib/require-auth';
+import { useActiveSessionRedirect } from '@/lib/use-active-session';
+import {
+  DEFAULT_STUDY_DRAFT_STATE,
+  clearStudyDraft,
+  hasStudyDraftContent,
+  loadStudyDraft,
+  saveStudyDraft,
+  submitAndClearStudyDraft,
+  type StudyDraftState,
+  type StudyStep,
+} from '@/lib/study-draft';
 
 const PRESET_DURATIONS = [30, 60, 120, 180, 240];
+const DRAFT_SAVE_DELAY_MS = 500;
 
-type Step = 1 | 2 | 3 | 4;
+type Step = StudyStep;
+type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
+
+function browserStorage(): Storage | null {
+  try {
+    return typeof window === 'undefined' ? null : window.localStorage;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * Study Focus Mode.
@@ -49,9 +71,21 @@ type Step = 1 | 2 | 3 | 4;
  * understanding and a strategy. The user reviews and edits the recommended
  * restrictions, adds their own, then prepares and commits a strict session
  * through the ordinary session pipeline.
+ *
+ * The setup wizard autosaves to browser storage, keyed by the authenticated
+ * user id, so navigating away or reloading restores the draft.
  */
 export default function StudyPage() {
   const authed = useRequireAuth();
+  const { user } = useAuth();
+  // Returning to Study while a session is active resumes the original session
+  // instead of showing step 1 of the setup wizard again. The draft stays saved.
+  const checkingActive = useActiveSessionRedirect(Boolean(authed && user));
+  if (!authed || !user || checkingActive) return <AuthLoading />;
+  return <StudyPlanner key={user.id} userId={user.id} />;
+}
+
+function StudyPlanner({ userId }: { userId: string }) {
   const router = useRouter();
 
   const [objectives, setObjectives] = useState<StudyObjective[]>([]);
@@ -93,8 +127,226 @@ export default function StudyPage() {
   const [aiRestrictions, setAiRestrictions] = useState<RecommendedRestriction[]>([]);
   const [extraDomain, setExtraDomain] = useState('');
   const [extraDomains, setExtraDomains] = useState<string[]>([]);
+  const [learningResourcesInput, setLearningResourcesInput] = useState('');
 
   const [preview, setPreview] = useState<PrepareStudySessionResponse | null>(null);
+
+  // Autosave draft state. The draft is not written until initial restoration
+  // finishes, so default values cannot overwrite an existing saved draft.
+  const [draftHydrated, setDraftHydrated] = useState(false);
+  const [draftExists, setDraftExists] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
+  const draftExistsRef = useRef(false);
+  const restoredDraftRef = useRef(false);
+  const skipHydrationSaveRef = useRef(false);
+  const completedRef = useRef(false);
+  const pendingSaveRef = useRef(false);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestDraftRef = useRef<StudyDraftState>({ ...DEFAULT_STUDY_DRAFT_STATE });
+
+  const draftState = useMemo<StudyDraftState>(() => ({
+    step,
+    naturalLanguage,
+    subject,
+    topic,
+    deadline,
+    priority,
+    availableMinutesPerDay,
+    objectiveId,
+    understanding,
+    understandingWarnings,
+    understandingDegraded,
+    strategy,
+    strategyWarnings,
+    strategyDegraded,
+    durationMinutes,
+    customDuration,
+    completionMode,
+    maxDurationMinutes,
+    strictness,
+    breakPlan,
+    saveObjective,
+    selectedRuleIds,
+    aiRestrictions,
+    extraDomain,
+    extraDomains,
+    learningResourcesInput,
+    preview,
+  }), [
+    step,
+    naturalLanguage,
+    subject,
+    topic,
+    deadline,
+    priority,
+    availableMinutesPerDay,
+    objectiveId,
+    understanding,
+    understandingWarnings,
+    understandingDegraded,
+    strategy,
+    strategyWarnings,
+    strategyDegraded,
+    durationMinutes,
+    customDuration,
+    completionMode,
+    maxDurationMinutes,
+    strictness,
+    breakPlan,
+    saveObjective,
+    selectedRuleIds,
+    aiRestrictions,
+    extraDomain,
+    extraDomains,
+    learningResourcesInput,
+    preview,
+  ]);
+  latestDraftRef.current = draftState;
+
+  function applyDraftState(draft: StudyDraftState): void {
+    setStep(draft.step);
+    setNaturalLanguage(draft.naturalLanguage);
+    setSubject(draft.subject);
+    setTopic(draft.topic);
+    setDeadline(draft.deadline);
+    setPriority(draft.priority);
+    setAvailableMinutesPerDay(draft.availableMinutesPerDay);
+    setObjectiveId(draft.objectiveId);
+    setUnderstanding(draft.understanding);
+    setUnderstandingWarnings(draft.understandingWarnings);
+    setUnderstandingDegraded(draft.understandingDegraded);
+    setStrategy(draft.strategy);
+    setStrategyWarnings(draft.strategyWarnings);
+    setStrategyDegraded(draft.strategyDegraded);
+    setDurationMinutes(draft.durationMinutes);
+    setCustomDuration(draft.customDuration);
+    setCompletionMode(draft.completionMode);
+    setMaxDurationMinutes(draft.maxDurationMinutes);
+    setStrictness(draft.strictness);
+    setBreakPlan(draft.breakPlan);
+    setSaveObjective(draft.saveObjective);
+    setSelectedRuleIds(draft.selectedRuleIds);
+    setAiRestrictions(draft.aiRestrictions);
+    setExtraDomain(draft.extraDomain);
+    setExtraDomains(draft.extraDomains);
+    setLearningResourcesInput(draft.learningResourcesInput);
+    setPreview(draft.preview);
+  }
+
+  function resetDraftState(): void {
+    applyDraftState({
+      ...DEFAULT_STUDY_DRAFT_STATE,
+      selectedRuleIds: restrictions.map((restriction) => restriction.id),
+    });
+  }
+
+  function discardDraft(): void {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    pendingSaveRef.current = false;
+    draftExistsRef.current = false;
+    restoredDraftRef.current = false;
+    skipHydrationSaveRef.current = false;
+    completedRef.current = false;
+    clearStudyDraft(browserStorage(), userId);
+    setConfirmDiscard(false);
+    setDraftExists(false);
+    setSaveStatus('idle');
+    setError('');
+    resetDraftState();
+  }
+
+  // Restore the authenticated user's draft once on mount, after the server
+  // lists have loaded. The component is keyed by user id, so switching users
+  // mounts a fresh instance and never sees another account's draft.
+  useEffect(() => {
+    const storage = browserStorage();
+    const saved = storage ? loadStudyDraft(storage, userId) : null;
+    if (saved) {
+      applyDraftState(saved.state);
+      draftExistsRef.current = true;
+      restoredDraftRef.current = true;
+      skipHydrationSaveRef.current = true;
+      setDraftExists(true);
+      setSaveStatus('saved');
+    }
+    setDraftHydrated(true);
+  }, [userId]);
+
+  // Debounced autosave for every field, including partially completed steps.
+  useEffect(() => {
+    if (!draftHydrated || completedRef.current) return;
+    if (skipHydrationSaveRef.current) {
+      skipHydrationSaveRef.current = false;
+      return;
+    }
+    if (!hasStudyDraftContent(draftState) && !draftExistsRef.current) return;
+
+    setSaveStatus('saving');
+    pendingSaveRef.current = true;
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => {
+      saveTimerRef.current = null;
+      const storage = browserStorage();
+      const ok = storage ? saveStudyDraft(storage, userId, latestDraftRef.current) : false;
+      pendingSaveRef.current = false;
+      if (ok) {
+        draftExistsRef.current = true;
+        setDraftExists(true);
+        setSaveStatus('saved');
+      } else {
+        setSaveStatus('error');
+      }
+    }, DRAFT_SAVE_DELAY_MS);
+
+    return () => {
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, [draftState, draftHydrated, userId]);
+
+  // Flush a pending debounced save when navigating away, reloading or hiding
+  // the tab. Skipped after a successful submission cleared the draft.
+  useEffect(() => {
+    const flush = (updateUi: boolean) => {
+      if (!pendingSaveRef.current || completedRef.current) return;
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      const storage = browserStorage();
+      const ok = storage ? saveStudyDraft(storage, userId, latestDraftRef.current) : false;
+      pendingSaveRef.current = false;
+      if (ok) {
+        draftExistsRef.current = true;
+        if (updateUi) {
+          setDraftExists(true);
+          setSaveStatus('saved');
+        }
+      } else if (updateUi) {
+        setSaveStatus('error');
+      }
+    };
+    const onPageHide = () => flush(false);
+    const onBeforeUnload = () => flush(false);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flush(true);
+    };
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      flush(false);
+    };
+  }, [userId]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -109,7 +361,10 @@ export default function StudyPage() {
       setRestrictions(r.restrictions);
       // Saved restrictions are the user's standing blocks, so include them in
       // every study session by default. They can still be deselected in step 3.
-      setSelectedRuleIds(r.restrictions.map((restriction) => restriction.id));
+      // A restored draft keeps its own selections.
+      if (!restoredDraftRef.current) {
+        setSelectedRuleIds(r.restrictions.map((restriction) => restriction.id));
+      }
       setDevices(d.devices);
     } catch (err) {
       setError((err as Error).message);
@@ -118,7 +373,7 @@ export default function StudyPage() {
     }
   }, []);
 
-  useEffect(() => { if (authed) void load(); }, [authed, load]);
+  useEffect(() => { if (draftHydrated) void load(); }, [draftHydrated, load]);
 
   const extension = useMemo(
     () => devices.find((d) => d.type === 'chrome_extension' || d.type === 'edge_extension') ?? null,
@@ -134,6 +389,9 @@ export default function StudyPage() {
     (Number.isInteger(maxDurationMinutes) &&
       maxDurationMinutes >= durationMinutes &&
       maxDurationMinutes <= MAX_DURATION_MINUTES);
+  const draftHasContent = hasStudyDraftContent(draftState);
+  const saveStatusLabel =
+    saveStatus === 'saving' ? 'Saving...' : saveStatus === 'saved' ? 'Saved' : saveStatus === 'error' ? 'Unable to save' : '';
 
   const recommendedPool = useMemo(() => {
     const pool = new Map<string, RecommendedRestriction>();
@@ -141,9 +399,6 @@ export default function StudyPage() {
     for (const r of strategy?.recommendedRestrictions ?? []) pool.set(`${r.kind}:${r.value}`, r);
     return [...pool.values()];
   }, [understanding, strategy]);
-
-  // All hooks must run before any early return (React hook order).
-  if (!authed) return <AuthLoading />;
 
   function setDuration(value: number) { setDurationMinutes(value); setCustomDuration(String(value)); if (value > maxDurationMinutes) setMaxDurationMinutes(value); }
   function onCustomDuration(value: string) {
@@ -254,9 +509,18 @@ export default function StudyPage() {
       recommendedPool.some((p) => p.kind === r.kind && p.value === r.value),
     );
     return [
-      ...chosen.map((r) => ({ kind: r.kind, value: r.value, label: r.label, source: 'ai_recommended' as const })),
-      ...extraDomains.map((d) => ({ kind: 'domain' as const, value: d, label: d, source: 'manual' as const })),
+      ...chosen.map((r) => ({ kind: r.kind, value: r.value, label: r.label, source: 'ai_recommended' as const, effect: 'block' as const })),
+      ...extraDomains.map((d) => ({ kind: 'domain' as const, value: d, label: d, source: 'manual' as const, effect: 'block' as const })),
     ];
+  }
+
+  function buildLearningResources(): PrepareStudySessionRequest['learningResources'] {
+    return learningResourcesInput
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(0, 50)
+      .map((entry) => ({ value: entry, label: '' }));
   }
 
   async function prepare(): Promise<void> {
@@ -277,6 +541,7 @@ export default function StudyPage() {
         strictness,
         restrictionIds: selectedRuleIds,
         extraRestrictions: buildExtraRestrictions(),
+        learningResources: buildLearningResources(),
         breakPlan,
         deviceId: extension.id,
       };
@@ -297,8 +562,17 @@ export default function StudyPage() {
     setBusy(true);
     setError('');
     try {
-      await apiRequest<StartSessionResponse>(`/sessions/${preview.session.id}/start`, {
-        method: 'POST', idempotencyKey: crypto.randomUUID(),
+      await submitAndClearStudyDraft(browserStorage(), userId, async () => {
+        const result = await apiRequest<StartSessionResponse>(`/sessions/${preview.session.id}/start`, {
+          method: 'POST', idempotencyKey: crypto.randomUUID(),
+        });
+        completedRef.current = true;
+        pendingSaveRef.current = false;
+        if (saveTimerRef.current) {
+          clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+        return result;
       });
       router.push(`/sessions/${preview.session.id}`);
     } catch (err) {
@@ -329,10 +603,43 @@ export default function StudyPage() {
           <h1>Study Focus Mode</h1>
           <p className="muted">Describe what you are studying. The AI shapes a plan and restrictions; you stay in control.</p>
         </div>
-        <span className="pill">{`Step ${step} of 4`}</span>
+        <div className="row" style={{ gap: 10 }}>
+          {saveStatusLabel && (
+            <span
+              role="status"
+              aria-live="polite"
+              className={saveStatus === 'error' ? 'error-text small' : 'hint small'}
+              style={{ margin: 0 }}
+            >
+              {saveStatusLabel}
+            </span>
+          )}
+          {(draftExists || draftHasContent) && (
+            <button
+              type="button"
+              className="button ghost sm"
+              onClick={() => setConfirmDiscard(true)}
+              disabled={busy || confirmDiscard}
+            >
+              Discard draft
+            </button>
+          )}
+          <span className="pill">{`Step ${step} of 4`}</span>
+        </div>
       </div>
 
       {error && <p className="error-text">{error}</p>}
+
+      {confirmDiscard && (
+        <div className="card" role="alertdialog" aria-labelledby="discardDraftTitle">
+          <strong id="discardDraftTitle">Discard this draft?</strong>
+          <p className="hint">Your study plan setup will be cleared from this browser. Saved objectives, restrictions and sessions are not affected.</p>
+          <div className="row">
+            <button type="button" className="button ghost" onClick={() => setConfirmDiscard(false)}>Keep editing</button>
+            <button type="button" className="button danger" onClick={discardDraft}>Discard draft</button>
+          </div>
+        </div>
+      )}
 
       <div className="card">
         {step === 1 && (
@@ -587,7 +894,7 @@ export default function StudyPage() {
             <div className="field">
               <label htmlFor="extraDomain">Add a website to block</label>
               <div className="row">
-                <input id="extraDomain" value={extraDomain} onChange={(e) => setExtraDomain(e.target.value)} placeholder="e.g. example.com" />
+                <input id="extraDomain" value={extraDomain} onChange={(e) => setExtraDomain(e.target.value)} maxLength={500} placeholder="e.g. example.com" />
                 <button className="button" type="button" onClick={addExtraDomain}>Add</button>
               </div>
               {extraDomains.length > 0 && (
@@ -597,6 +904,19 @@ export default function StudyPage() {
                   ))}
                 </div>
               )}
+            </div>
+
+            <div className="field">
+              <label htmlFor="learningResources">Learning resources (optional)</label>
+              <textarea
+                id="learningResources"
+                rows={3}
+                maxLength={4000}
+                value={learningResourcesInput}
+                onChange={(e) => setLearningResourcesInput(e.target.value)}
+                placeholder={'One site or page link per line, e.g.\nkhanacademy.org\nhttps://www.youtube.com/watch?v=...'}
+              />
+              <p className="hint small">Allowed for this session only. Add a full page link to allow just that page on a shared platform; a bare domain allows that site. Your manual and AI-recommended restrictions always stay closed.</p>
             </div>
 
             {!objectiveId && (
@@ -643,6 +963,16 @@ export default function StudyPage() {
               )}
               {selectedRuleIds.length > 0 && <p className="hint small">{selectedRuleIds.length} saved restriction(s) also enforced for this session.</p>}
             </div>
+            {preview.learningResources.length > 0 && (
+              <div>
+                <p className="label faint small">Learning resources for this session ({preview.learningResources.length})</p>
+                <div className="chips">
+                  {preview.learningResources.map((r) => (
+                    <span key={`${r.kind}:${r.value}`} className="pill ok">{r.label || r.value}</span>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="card">
               <strong>Before you commit</strong>
               <ul className="muted small">{preview.warnings.map((w) => <li key={w}>{w}</li>)}</ul>

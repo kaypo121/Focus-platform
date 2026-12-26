@@ -11,6 +11,13 @@ import {
   type StudyUnderstandingRequest,
 } from '@focusguard/contracts';
 import { CONFIG, type AppConfig } from '../../config/env';
+import { RateLimitService } from '../../common/rate-limit.service';
+import { ClassificationRepository } from '../classification/classification.repository';
+import { FlagsService } from '../flags/flags.service';
+
+const CIRCUIT_FAILURE_THRESHOLD = 5;
+const CIRCUIT_OPEN_MS = 60_000;
+const KILL_SWITCH_KEY = 'classifier_kill_switch';
 
 export type AiOutcome<T> = {
   value: T;
@@ -58,14 +65,23 @@ Return ONE JSON object with exactly these keys: summary, activities, milestones,
 @Injectable()
 export class StudyAiService {
   private readonly logger = new Logger('StudyAiService');
+  private consecutiveFailures = 0;
+  private circuitOpenUntil = 0;
 
-  constructor(@Inject(CONFIG) private readonly config: AppConfig) {}
+  constructor(
+    @Inject(CONFIG) private readonly config: AppConfig,
+    @Inject(RateLimitService) private readonly rateLimit: RateLimitService,
+    @Inject(FlagsService) private readonly flags: FlagsService,
+    @Inject(ClassificationRepository) private readonly repo: ClassificationRepository,
+  ) {}
 
-  async understand(input: StudyUnderstandingRequest): Promise<AiOutcome<StudyUnderstanding>> {
+  async understand(userId: string, input: StudyUnderstandingRequest): Promise<AiOutcome<StudyUnderstanding>> {
     const warnings: string[] = [];
-    if (this.canUseLlm()) {
+    const gate = await this.checkGate(userId);
+    if (gate.allowed) {
       try {
         const raw = await this.callLlm(
+          userId,
           UNDERSTANDING_SYSTEM_PROMPT,
           JSON.stringify({
             task: 'extract_study_understanding',
@@ -81,6 +97,7 @@ export class StudyAiService {
         );
         const parsed = llmUnderstandingSchema.safeParse(raw);
         if (parsed.success) {
+          this.consecutiveFailures = 0;
           const value: StudyUnderstanding = {
             ...parsed.data,
             modelVersion: this.activeModel(),
@@ -90,25 +107,29 @@ export class StudyAiService {
           studyUnderstandingSchema.parse(value);
           return { value, degraded: false, warnings };
         }
+        this.onFailure();
         warnings.push('The AI response did not match the expected structure; using the deterministic analyser.');
       } catch (error) {
+        this.onFailure();
         this.logger.warn(
           JSON.stringify({ event: 'study_understanding_failed', errorType: error instanceof Error ? error.name : 'unknown' }),
         );
         warnings.push('The AI service was unavailable; using the deterministic analyser.');
       }
     } else {
-      warnings.push('No AI provider is configured; using the deterministic analyser. Results are topic-based, not personalised.');
+      warnings.push(gate.warning);
     }
 
     return { value: heuristicUnderstanding(input), degraded: true, warnings };
   }
 
-  async strategize(input: StudyStrategyRequest): Promise<AiOutcome<StudyStrategy>> {
+  async strategize(userId: string, input: StudyStrategyRequest): Promise<AiOutcome<StudyStrategy>> {
     const warnings: string[] = [];
-    if (this.canUseLlm()) {
+    const gate = await this.checkGate(userId);
+    if (gate.allowed) {
       try {
         const raw = await this.callLlm(
+          userId,
           STRATEGY_SYSTEM_PROMPT,
           JSON.stringify({
             task: 'generate_study_strategy',
@@ -118,6 +139,7 @@ export class StudyAiService {
         );
         const parsed = llmStrategySchema.safeParse(raw);
         if (parsed.success) {
+          this.consecutiveFailures = 0;
           const value: StudyStrategy = {
             ...parsed.data,
             modelVersion: this.activeModel(),
@@ -126,26 +148,97 @@ export class StudyAiService {
           studyStrategySchema.parse(value);
           return { value, degraded: false, warnings };
         }
+        this.onFailure();
         warnings.push('The AI response did not match the expected structure; using the deterministic planner.');
       } catch (error) {
+        this.onFailure();
         this.logger.warn(
           JSON.stringify({ event: 'study_strategy_failed', errorType: error instanceof Error ? error.name : 'unknown' }),
         );
         warnings.push('The AI service was unavailable; using the deterministic planner.');
       }
     } else {
-      warnings.push('No AI provider is configured; using the deterministic planner.');
+      warnings.push(gate.warning);
     }
 
     return { value: heuristicStrategy(input.understanding, input.availableMinutesPerDay), degraded: true, warnings };
   }
 
-  private canUseLlm(): boolean {
+  /**
+   * Shared cost/availability gate so study calls obey the same kill switch,
+   * per-user rate limit, daily call/cost budget and circuit breaker as the
+   * page classifier.
+   */
+  private async checkGate(
+    userId: string,
+  ): Promise<{ allowed: true } | { allowed: false; warning: string }> {
     const provider = this.config.CLASSIFIER_PROVIDER;
-    if (provider === 'heuristic' || provider === 'mock') return false;
-    if (this.config.CLASSIFIER_KILL_SWITCH) return false;
-    if (provider === 'openai' && !this.config.CLASSIFIER_API_KEY) return false;
-    return true;
+    if (provider === 'heuristic' || provider === 'mock') {
+      return {
+        allowed: false,
+        warning: 'No AI provider is configured; using the deterministic analyser. Results are topic-based, not personalised.',
+      };
+    }
+    if (provider === 'openai' && !this.config.CLASSIFIER_API_KEY) {
+      return { allowed: false, warning: 'No AI provider is configured; using the deterministic analyser.' };
+    }
+    const killSwitch = await this.flags.getBoolean(KILL_SWITCH_KEY, this.config.CLASSIFIER_KILL_SWITCH);
+    if (killSwitch) {
+      return { allowed: false, warning: 'The AI service is currently disabled; using the deterministic analyser.' };
+    }
+    const limited = this.rateLimit.consume(
+      `study:${userId}`,
+      this.config.CLASSIFIER_RATE_LIMIT_PER_MINUTE,
+      60_000,
+    );
+    if (!limited.allowed) {
+      return { allowed: false, warning: 'The AI service is rate-limited; using the deterministic analyser.' };
+    }
+    if (Date.now() < this.circuitOpenUntil) {
+      return { allowed: false, warning: 'The AI service is temporarily unavailable; using the deterministic analyser.' };
+    }
+    const usage = await this.repo.getUsage(userId, new Date().toISOString().slice(0, 10));
+    if (
+      usage.calls >= this.config.CLASSIFIER_DAILY_CALL_BUDGET ||
+      usage.costUsd >= this.config.CLASSIFIER_DAILY_COST_BUDGET_USD
+    ) {
+      return { allowed: false, warning: 'The daily AI budget has been reached; using the deterministic analyser.' };
+    }
+    return { allowed: true };
+  }
+
+  private onFailure(): void {
+    this.consecutiveFailures += 1;
+    if (this.consecutiveFailures >= CIRCUIT_FAILURE_THRESHOLD) {
+      this.circuitOpenUntil = Date.now() + CIRCUIT_OPEN_MS;
+    }
+  }
+
+  private async recordUsage(
+    userId: string,
+    usage: { promptTokens?: number; completionTokens?: number },
+  ): Promise<void> {
+    const promptTokens = Math.max(0, Math.trunc(usage.promptTokens ?? 0));
+    const completionTokens = Math.max(0, Math.trunc(usage.completionTokens ?? 0));
+    const costUsd =
+      this.config.CLASSIFIER_PROVIDER === 'ollama'
+        ? 0
+        : (promptTokens / 1000) * this.config.CLASSIFIER_INPUT_COST_PER_1K +
+          (completionTokens / 1000) * this.config.CLASSIFIER_OUTPUT_COST_PER_1K;
+    try {
+      await this.repo.recordUsage(userId, new Date().toISOString().slice(0, 10), {
+        promptTokens,
+        completionTokens,
+        costUsd,
+      });
+    } catch (error) {
+      this.logger.warn(
+        JSON.stringify({
+          event: 'study_usage_record_failed',
+          errorType: error instanceof Error ? error.name : 'unknown',
+        }),
+      );
+    }
   }
 
   /** The model actually answering requests, so provenance reflects reality. */
@@ -155,8 +248,8 @@ export class StudyAiService {
       : this.config.CLASSIFIER_MODEL;
   }
 
-  /** Calls the configured chat provider and returns parsed JSON (unvalidated). */
-  private async callLlm(system: string, user: string): Promise<unknown> {
+  /** Calls the configured chat provider, records usage and returns parsed JSON (unvalidated). */
+  private async callLlm(userId: string, system: string, user: string): Promise<unknown> {
     const provider = this.config.CLASSIFIER_PROVIDER;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), this.config.CLASSIFIER_TIMEOUT_MS);
@@ -167,6 +260,7 @@ export class StudyAiService {
         const response = await fetch(`${base}/api/chat`, {
           method: 'POST',
           signal: controller.signal,
+          redirect: 'error',
           headers: { 'content-type': 'application/json' },
           body: JSON.stringify({
             model: this.config.OLLAMA_MODEL,
@@ -180,13 +274,22 @@ export class StudyAiService {
           }),
         });
         if (!response.ok) throw new Error(`Ollama responded ${response.status}`);
-        const body = (await response.json()) as { message?: { content?: string } };
+        const body = (await response.json()) as {
+          message?: { content?: string };
+          prompt_eval_count?: number;
+          eval_count?: number;
+        };
         content = body.message?.content;
+        await this.recordUsage(userId, {
+          promptTokens: body.prompt_eval_count,
+          completionTokens: body.eval_count,
+        });
       } else {
         const base = this.config.CLASSIFIER_BASE_URL.replace(/\/$/, '');
         const response = await fetch(`${base}/chat/completions`, {
           method: 'POST',
           signal: controller.signal,
+          redirect: 'error',
           headers: {
             'content-type': 'application/json',
             authorization: `Bearer ${this.config.CLASSIFIER_API_KEY}`,
@@ -202,8 +305,15 @@ export class StudyAiService {
           }),
         });
         if (!response.ok) throw new Error(`Provider responded ${response.status}`);
-        const body = (await response.json()) as { choices?: Array<{ message?: { content?: string } }> };
+        const body = (await response.json()) as {
+          choices?: Array<{ message?: { content?: string } }>;
+          usage?: { prompt_tokens?: number; completion_tokens?: number };
+        };
         content = body.choices?.[0]?.message?.content;
+        await this.recordUsage(userId, {
+          promptTokens: body.usage?.prompt_tokens,
+          completionTokens: body.usage?.completion_tokens,
+        });
       }
       if (!content) throw new Error('Provider returned no content');
       return JSON.parse(stripCodeFence(content));

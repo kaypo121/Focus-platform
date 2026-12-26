@@ -71,6 +71,6 @@ export class AuthController {
 }
 
 function meta(req: Request): { ip?: string; userAgent?: string } {
-  const forwarded = req.header('x-forwarded-for')?.split(',')[0]?.trim();
-  return { ip: forwarded ?? (req as RequestWithUser).ip, userAgent: req.header('user-agent') ?? undefined };
+  // Use Express's trust-proxy-aware client IP, never a raw X-Forwarded-For header.
+  return { ip: (req as RequestWithUser).ip, userAgent: req.header('user-agent') ?? undefined };
 }

@@ -18,6 +18,7 @@ import {
 } from '../../db/schema';
 import { AppError } from '../../common/app-error';
 import { AuditService } from '../../common/audit.service';
+import { RateLimitService } from '../../common/rate-limit.service';
 import { CONFIG, type AppConfig } from '../../config/env';
 import { verifyPassword } from '../auth/password';
 
@@ -27,6 +28,7 @@ export class AccountService {
     @Inject(DATABASE) private readonly db: Database,
     @Inject(CONFIG) private readonly config: AppConfig,
     @Inject(AuditService) private readonly audit: AuditService,
+    @Inject(RateLimitService) private readonly rateLimit: RateLimitService,
   ) {}
 
   async export(userId: string): Promise<AccountExportResponse> {
@@ -174,10 +176,16 @@ export class AccountService {
   }
 
   async delete(userId: string, password: string): Promise<void> {
+    const limited = this.rateLimit.consume(`account:delete:${userId}`, 5, 15 * 60 * 1000);
+    if (!limited.allowed) throw AppError.rateLimited(limited.retryAfterSeconds);
+
     const [user] = await this.db.select().from(users).where(eq(users.id, userId)).limit(1);
     if (!user) throw AppError.notFound('Account');
     const ok = await verifyPassword(user.passwordHash, password);
-    if (!ok) throw AppError.invalidCredentials();
+    if (!ok) {
+      await this.audit.record(userId, 'account.delete_failed', {});
+      throw AppError.invalidCredentials();
+    }
 
     // Deleting the user cascades through every user-owned table (goals,
     // restrictions, sessions, snapshots, events, results, feedback,

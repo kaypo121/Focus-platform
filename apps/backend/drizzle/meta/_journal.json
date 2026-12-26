@@ -57,6 +57,13 @@
                         "when":  1795860000000,
                         "tag":  "0007_session_breaks",
                         "breakpoints":  true
+                    },
+                    {
+                        "idx":  8,
+                        "version":  "7",
+                        "when":  1795865000000,
+                        "tag":  "0008_least_privilege_app_role_and_fk_indexes",
+                        "breakpoints":  true
                     }
                 ]
 }

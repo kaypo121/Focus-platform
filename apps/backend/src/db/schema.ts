@@ -155,6 +155,7 @@ export const focusSessions = pgTable('focus_sessions', {
   userCreatedIdx: index('focus_sessions_user_created_idx').on(table.userId, table.createdAt),
   deviceIdx: index('focus_sessions_device_idx').on(table.deviceId),
   goalIdx: index('focus_sessions_goal_idx').on(table.goalId),
+  taskPlanIdx: index('focus_sessions_task_plan_idx').on(table.taskPlanId),
 }));
 
 export const sessionPolicySnapshots = pgTable('session_policy_snapshots', {
@@ -205,6 +206,7 @@ export const classificationResults = pgTable('classification_results', {
 }, (table) => ({
   sessionCreatedIdx: index('classification_results_session_created_idx').on(table.sessionId, table.createdAt),
   userPageIdx: index('classification_results_user_page_idx').on(table.userId, table.pageIdentity),
+  goalIdx: index('classification_results_goal_idx').on(table.goalId),
 }));
 
 export const classificationFeedback = pgTable('classification_feedback', {
@@ -221,6 +223,7 @@ export const classificationFeedback = pgTable('classification_feedback', {
 }, (table) => ({
   userCreatedIdx: index('classification_feedback_user_created_idx').on(table.userId, table.createdAt),
   sessionIdx: index('classification_feedback_session_idx').on(table.sessionId),
+  resultIdx: index('classification_feedback_result_idx').on(table.resultId),
 }));
 
 export const classificationCache = pgTable('classification_cache', {
@@ -269,6 +272,7 @@ export const emergencyReleases = pgTable('emergency_releases', {
   payload: jsonb('payload'),
 }, (table) => ({
   sessionIdx: index('emergency_releases_session_idx').on(table.sessionId),
+  userIdx: index('emergency_releases_user_idx').on(table.userId),
 }));
 
 export const auditLogs = pgTable('audit_logs', {
@@ -362,5 +366,6 @@ export const sessionDevices = pgTable('session_devices', {
   sessionDeviceUnique: uniqueIndex('session_devices_session_device_unique').on(table.sessionId, table.deviceId),
   sessionIdx: index('session_devices_session_idx').on(table.sessionId),
   deviceIdx: index('session_devices_device_idx').on(table.deviceId),
+  userIdx: index('session_devices_user_idx').on(table.userId),
 }));
 

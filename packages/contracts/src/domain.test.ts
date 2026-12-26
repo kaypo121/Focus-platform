@@ -72,4 +72,9 @@ describe('normalizePageIdentity', () => {
       normalizePageIdentity('https://youtube.com/watch?v=bbbbbbbbbbb'),
     );
   });
+
+  it('never echoes malformed input containing credentials or query data', () => {
+    expect(normalizePageIdentity('not a url https://user:secret@example.com/?token=abc')).toBe('invalid');
+    expect(normalizePageIdentity('')).toBe('invalid');
+  });
 });

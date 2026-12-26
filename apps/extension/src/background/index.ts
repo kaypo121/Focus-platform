@@ -1,5 +1,5 @@
 ﻿import { evaluateActivity } from '@focusguard/policy-engine';
-import { hostnameFromUrl, normalizePageIdentity } from '@focusguard/contracts';
+import { authResponseSchema, hostnameFromUrl, normalizePageIdentity } from '@focusguard/contracts';
 import type { AuthResponse, BreakPlan, Device } from '@focusguard/contracts';
 import { activeBreak, nextBreakBoundary } from '@focusguard/policy-schema';
 import { CONFIG } from '../shared/config';
@@ -115,7 +115,9 @@ async function ensureMaintenanceAlarm(): Promise<void> {
 }
 
 async function handleSessionEnd(): Promise<void> {
-  const session = await loadActiveSession();
+  // Completion must still run just after the signed end time, when normal
+  // active checks would reject the policy as expired.
+  const session = await loadActiveSession({ allowExpired: true });
   if (!session) return;
   const { now } = await trustedNow();
   if (now.getTime() < Date.parse(session.scheduledEndAt)) {
@@ -203,15 +205,12 @@ async function evaluatePageForGoal(session: ActiveSession, signals: PageSignals)
     return null;
   }
 
-  // A recorded override means the user already vouched for this page during the
-  // current session. Clear it only when the session ends. Manual blocks returned
-  // above and can never reach this check.
-  const overrides = await getItem<Record<string, string>>(STORAGE_KEYS.overrides, {});
-  if (pageIdentity in overrides) return null;
+  // There is no self-unlock path: a blocked page stays blocked for the whole
+  // session unless it is reclassified as relevant or configured as a learning
+  // resource before the session started. Legacy override storage is ignored.
 
-  const auth = await isAuthenticated();
-  if (!auth) return null;
-
+  // Do not silently allow when local auth is missing: classifyPage fails
+  // closed into uncertainty, which keeps the page open with a prompt.
   const result = await classifyPage({
     sessionId: session.sessionId,
     deviceId: session.deviceId,
@@ -316,14 +315,25 @@ function detectBrowserVersion(): string | undefined {
  */
 async function handleSignIn(input: { email: string; password: string }): Promise<{ email: string }> {
   console.info('[focusguard] sign-in requested');
-  const authResponse = await apiRequest<AuthResponse>('/auth/login', {
+  const rawAuth = await apiRequest<unknown>('/auth/login', {
     method: 'POST',
     anonymous: true,
     body: { email: input.email, password: input.password },
   });
+  const parsedAuth = authResponseSchema.safeParse(rawAuth);
+  if (!parsedAuth.success) {
+    throw new ApiError('INTERNAL_ERROR', 'The server returned an unexpected sign-in response.', 502);
+  }
+  const authResponse: AuthResponse = parsedAuth.data;
 
   const deviceType = detectDeviceType();
-  const deviceId = crypto.randomUUID();
+  // Keep the registered device id across a re-login for the same account so an
+  // active session bound to this device is not abandoned.
+  const previousAuth = await isAuthenticated();
+  const deviceId =
+    previousAuth && previousAuth.userId === authResponse.user.id && previousAuth.deviceId
+      ? previousAuth.deviceId
+      : crypto.randomUUID();
   await setAuth({
     userId: authResponse.user.id,
     email: authResponse.user.email,
@@ -427,6 +437,7 @@ async function handleStartSession(input: {
   durationMinutes: number;
   strictness: 'normal' | 'strict';
   restrictionIds: string[];
+  learningResources?: Array<{ value: string; label?: string }>;
   breakPlan?: BreakPlan | null;
 }): Promise<Record<string, unknown>> {
   const auth = await isAuthenticated();
@@ -531,29 +542,6 @@ async function handleEmergencyExit(input: { reasonCategory: string; reason: stri
   return { status: 'released' };
 }
 
-async function handleRecordOverride(input: {
-  pageIdentity: string;
-  url: string;
-  domain: string;
-}): Promise<void> {
-  const auth = await isAuthenticated();
-  const session = await loadActiveSession();
-  if (!auth || !session) return;
-  // Only AI blocks can be overridden; manual blocks never reach here. Store the
-  // grant under the same normalised page identity used when classifying, so it
-  // is found again on reload regardless of query/fragment noise.
-  const key = input.url ? normalizePageIdentity(input.url) : input.pageIdentity;
-  const overrides = await getItem<Record<string, string>>(STORAGE_KEYS.overrides, {});
-  overrides[key] = new Date().toISOString();
-  await setItem(STORAGE_KEYS.overrides, overrides);
-  await recordEvent({
-    sessionId: session.sessionId,
-    deviceId: session.deviceId,
-    type: 'override_used',
-    payload: { domain: input.domain },
-  });
-}
-
 async function handleRecordFeedback(input: {
   pageIdentity: string;
   url: string;
@@ -644,8 +632,6 @@ async function dispatch(request: WorkerRequest, sender: chrome.runtime.MessageSe
       const contextId = await storeBlockContext(verdict.block);
       return { block: true, contextId } satisfies ClassifyPageResult;
     }
-    case 'recordOverride':
-      return handleRecordOverride(request);
     case 'recordFeedback':
       return handleRecordFeedback(request);
     case 'flushEvents':
@@ -679,9 +665,32 @@ async function dispatch(request: WorkerRequest, sender: chrome.runtime.MessageSe
 // Lifecycle wiring
 // ---------------------------------------------------------------------------
 
+const EXTENSION_PAGE_ONLY = new Set<WorkerRequest['type']>([
+  'signIn',
+  'getPopupState',
+  'startSession',
+  'emergencyExit',
+  'flushEvents',
+  'heartbeat',
+  'getBlockContext',
+  'dismissFinished',
+  'unlocked',
+]);
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!isWorkerRequest(message)) return false;
-  const type = (message as { type?: string }).type ?? 'unknown';
+  if (sender.id !== chrome.runtime.id) {
+    sendResponse({ ok: false, error: { code: 'FORBIDDEN', message: 'Untrusted sender.' } } satisfies WorkerResponse);
+    return false;
+  }
+  if (
+    EXTENSION_PAGE_ONLY.has(message.type) &&
+    !sender.url?.startsWith(`chrome-extension://${chrome.runtime.id}/`)
+  ) {
+    sendResponse({ ok: false, error: { code: 'FORBIDDEN', message: 'Message not allowed from a page.' } } satisfies WorkerResponse);
+    return false;
+  }
+  const type = message.type ?? 'unknown';
   console.info('[focusguard] message received', type);
   dispatch(message, sender)
     .then((data) => {
@@ -721,6 +730,19 @@ chrome.webNavigation.onBeforeNavigate.addListener(
     if (details.url.startsWith('http://') || details.url.startsWith('https://')) {
       void rememberNavigation(details.tabId, details.url);
     }
+  },
+  { url: [{ urlMatches: '^https?://.*' }] },
+);
+
+// SPAs (YouTube etc.) change pages without a document load; the content
+// script's isolated history hooks cannot see the page's own pushState, so the
+// browser's webNavigation event triggers a fresh check.
+chrome.webNavigation.onHistoryStateUpdated.addListener(
+  (details) => {
+    if (details.frameId !== 0) return;
+    if (!details.url.startsWith('http://') && !details.url.startsWith('https://')) return;
+    void rememberNavigation(details.tabId, details.url);
+    void chrome.tabs.sendMessage(details.tabId, { type: 'recheck' }).catch(() => undefined);
   },
   { url: [{ urlMatches: '^https?://.*' }] },
 );

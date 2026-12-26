@@ -13,6 +13,7 @@ export function prepareSession(input: {
   durationMinutes: number;
   strictness: 'normal' | 'strict';
   restrictionIds: string[];
+  learningResources?: Array<{ value: string; label?: string }>;
   breakPlan?: BreakPlan | null;
   deviceId: string;
 }): Promise<PrepareSessionResponse> {

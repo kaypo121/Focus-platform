@@ -25,9 +25,20 @@ COPY apps/web ./apps/web
 RUN pnpm --filter @focusguard/contracts build && pnpm --filter @focusguard/web build
 
 FROM node:22-alpine AS runtime
-RUN corepack enable
 WORKDIR /app
 ENV NODE_ENV=production
-COPY --from=build /app ./
+ARG NEXT_PUBLIC_BACKEND_URL=http://localhost:4000
+ENV NEXT_PUBLIC_BACKEND_URL=$NEXT_PUBLIC_BACKEND_URL
+# Copy only the runtime pieces and run as the unprivileged `node` user.
+COPY --from=build --chown=node:node /app/node_modules ./node_modules
+COPY --from=build --chown=node:node /app/package.json /app/pnpm-workspace.yaml ./
+COPY --from=build --chown=node:node /app/apps/web/package.json ./apps/web/
+COPY --from=build --chown=node:node /app/apps/web/node_modules ./apps/web/node_modules
+COPY --from=build --chown=node:node /app/apps/web/next.config.js ./apps/web/
+COPY --from=build --chown=node:node /app/apps/web/.next ./apps/web/.next
+COPY --from=build --chown=node:node /app/packages/contracts/package.json ./packages/contracts/
+COPY --from=build --chown=node:node /app/packages/contracts/node_modules ./packages/contracts/node_modules
+COPY --from=build --chown=node:node /app/packages/contracts/dist ./packages/contracts/dist
+USER node
 EXPOSE 3000
-CMD ["pnpm", "--filter", "@focusguard/web", "start"]
+CMD ["node", "apps/web/node_modules/next/dist/bin/next", "start", "apps/web"]

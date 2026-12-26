@@ -2,7 +2,9 @@
 
 PostgreSQL is the single source of truth. UUID primary keys, UTC timestamps (`timestamptz`), Drizzle ORM, committed SQL migrations in `apps/backend/drizzle`.
 
-Apply migrations: `pnpm db:migrate`. Generate after schema changes: `pnpm db:generate`.
+Apply migrations: `pnpm db:migrate` (connects with `MIGRATION_DATABASE_URL`, the owning/admin role). Generate after schema changes: `pnpm db:generate`.
+
+The runtime API connects with `DATABASE_URL` as a least-privilege role (`focusguard_app` by default: `NOSUPERUSER`, `NOBYPASSRLS`, DML-only grants, no access to the `drizzle` schema). After migrations, `pnpm db:provision-app-role` sets its password from `APP_DATABASE_PASSWORD` and re-applies grants; migration `0008_least_privilege_app_role_and_fk_indexes.sql` creates the role and default privileges.
 
 ## Tables
 
@@ -43,6 +45,7 @@ Account deletion cascades from `users` through every owned table. `audit_logs.us
 - `classification_cache (goal_id, cache_key)` unique, `(expires_at)`.
 - `classification_feedback (user_id, created_at)`, `(session_id)`.
 - `devices (user_id)`, `goals (user_id)`, `restriction_rules (user_id)`, refresh-token indices, audit indices.
+- `classification_feedback (result_id)`, `classification_results (goal_id)`, `emergency_releases (user_id)`, `focus_sessions (task_plan_id)`, `session_devices (user_id)` (migration `0008`).
 
 ## Database-enforced invariants (`0001_hardening.sql`)
 

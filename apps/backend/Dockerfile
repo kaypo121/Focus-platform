@@ -27,6 +27,22 @@ FROM node:22-alpine AS runtime
 RUN corepack enable
 WORKDIR /app
 ENV NODE_ENV=production
-COPY --from=build /app ./
+# Copy only the runtime pieces and run as the unprivileged `node` user.
+COPY --from=build --chown=node:node /app/node_modules ./node_modules
+COPY --from=build --chown=node:node /app/package.json /app/pnpm-workspace.yaml ./
+COPY --from=build --chown=node:node /app/apps/backend/package.json ./apps/backend/
+COPY --from=build --chown=node:node /app/apps/backend/node_modules ./apps/backend/node_modules
+COPY --from=build --chown=node:node /app/apps/backend/dist ./apps/backend/dist
+COPY --from=build --chown=node:node /app/apps/backend/drizzle ./apps/backend/drizzle
+COPY --from=build --chown=node:node /app/packages/contracts/package.json ./packages/contracts/
+COPY --from=build --chown=node:node /app/packages/contracts/node_modules ./packages/contracts/node_modules
+COPY --from=build --chown=node:node /app/packages/contracts/dist ./packages/contracts/dist
+COPY --from=build --chown=node:node /app/packages/policy-schema/package.json ./packages/policy-schema/
+COPY --from=build --chown=node:node /app/packages/policy-schema/node_modules ./packages/policy-schema/node_modules
+COPY --from=build --chown=node:node /app/packages/policy-schema/dist ./packages/policy-schema/dist
+COPY --from=build --chown=node:node /app/packages/policy-engine/package.json ./packages/policy-engine/
+COPY --from=build --chown=node:node /app/packages/policy-engine/node_modules ./packages/policy-engine/node_modules
+COPY --from=build --chown=node:node /app/packages/policy-engine/dist ./packages/policy-engine/dist
+USER node
 EXPOSE 4000
 CMD ["node", "apps/backend/dist/main.js"]

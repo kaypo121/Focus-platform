@@ -85,7 +85,7 @@ function makeHarness(policy: SessionPolicy = basePolicy) {
     flags as unknown as FlagsService,
   );
 
-  return { service, provider, flags, rateLimit };
+  return { service, provider, repo, flags, rateLimit };
 }
 
 const classify = (service: ClassifierService, signal: { title?: string; textExtract?: string } = {}) =>
@@ -163,5 +163,39 @@ describe('ClassifierService pre-classification guard', () => {
 
     expect(response).toMatchObject({ decision: 'allow', reasonCode: 'ai_relevant', source: 'heuristic' });
     expect(provider.classify).toHaveBeenCalledTimes(1);
+  });
+
+  it('derives the cache identity from the URL and ignores a client-supplied identity', async () => {
+    const { service, provider, repo } = makeHarness();
+
+    const response = await service.classify(USER_ID, {
+      sessionId: SESSION_ID,
+      deviceId: DEVICE_ID,
+      signal: { url: 'https://example.com/page', title: 'React hooks documentation' },
+      pageIdentity: 'attacker.test/poisoned-entry',
+    });
+
+    expect(response.pageIdentity).toBe('example.com/page');
+    expect(repo.getCache).toHaveBeenCalledWith(GOAL_ID, 'example.com/page', expect.any(Date));
+    expect(repo.putCache).toHaveBeenCalledWith(
+      expect.objectContaining({ goalId: GOAL_ID, cacheKey: 'example.com/page' }),
+    );
+    expect(repo.getCache).not.toHaveBeenCalledWith(GOAL_ID, 'attacker.test/poisoned-entry', expect.anything());
+    expect(provider.classify).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips the shared cache when the URL cannot yield a stable identity', async () => {
+    const { service, repo } = makeHarness();
+
+    const response = await service.classify(USER_ID, {
+      sessionId: SESSION_ID,
+      deviceId: DEVICE_ID,
+      signal: { url: 'not a valid url https://user:secret@example.com/?token=x', title: 'React hooks documentation' },
+      pageIdentity: 'example.com/page',
+    });
+
+    expect(response.pageIdentity).toBe('invalid');
+    expect(repo.getCache).not.toHaveBeenCalled();
+    expect(repo.putCache).not.toHaveBeenCalled();
   });
 });

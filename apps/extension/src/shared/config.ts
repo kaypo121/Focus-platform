@@ -7,6 +7,7 @@
 
 declare const __POLICY_PUBLIC_KEYS__: Record<string, string> | undefined;
 declare const __API_BASE_URL__: string | undefined;
+declare const __WEB_BASE_URL__: string | undefined;
 
 export type Keyring = Record<string, string>;
 
@@ -31,8 +32,19 @@ function readApiBaseUrl(): string {
   return 'http://localhost:4000';
 }
 
+/** Dashboard base URL. Injected from VITE_WEB_BASE_URL at build time. */
+function readWebBaseUrl(): string {
+  try {
+    if (typeof __WEB_BASE_URL__ !== 'undefined' && __WEB_BASE_URL__) return __WEB_BASE_URL__;
+  } catch {
+    // fall through
+  }
+  return 'http://localhost:3000';
+}
+
 export const CONFIG = {
   apiBaseUrl: readApiBaseUrl(),
+  webBaseUrl: readWebBaseUrl(),
   keyring: readPublicKeys(),
   /** How often the service worker heartbeats while a session is active (ms). */
   heartbeatIntervalMs: 60_000,

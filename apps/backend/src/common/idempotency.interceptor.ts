@@ -53,10 +53,10 @@ export class IdempotencyInterceptor implements NestInterceptor {
           409,
         );
       }
-      if (existing.responseJson !== null && existing.statusCode !== null) {
+      if (existing.statusCode !== null) {
         response.status(existing.statusCode);
         response.setHeader('idempotent-replay', 'true');
-        return of(existing.responseJson);
+        return of(existing.responseJson ?? undefined);
       }
       // A concurrent request is still in flight; ask the client to retry.
       throw new AppError('CONFLICT', 'A request with this Idempotency-Key is still being processed.', 409);
@@ -68,7 +68,20 @@ export class IdempotencyInterceptor implements NestInterceptor {
       throw new AppError('CONFLICT', 'A request with this Idempotency-Key is still being processed.', 409);
     }
 
-    const result = await lastValueFrom(next.handle());
+    let result: unknown;
+    try {
+      result = await lastValueFrom(next.handle());
+    } catch (error) {
+      // A failed request must not poison the key forever.
+      try {
+        await this.db
+          .delete(idempotencyKeys)
+          .where(and(eq(idempotencyKeys.userId, user.id), eq(idempotencyKeys.key, key)));
+      } catch {
+        // Best effort; the original handler error is more useful.
+      }
+      throw error;
+    }
     const statusCode = response.statusCode;
 
     try {

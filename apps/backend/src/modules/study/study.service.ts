@@ -46,7 +46,7 @@ export class StudyService {
   ) {}
 
   async understand(userId: string, input: StudyUnderstandingRequest): Promise<StudyUnderstandingResponse> {
-    const outcome = await this.ai.understand(input);
+    const outcome = await this.ai.understand(userId, input);
     await this.audit.record(userId, 'study.understood', {
       subject: outcome.value.subject,
       source: outcome.value.source,
@@ -61,7 +61,7 @@ export class StudyService {
   }
 
   async strategize(userId: string, input: StudyStrategyRequest): Promise<StudyStrategyResponse> {
-    const outcome = await this.ai.strategize(input);
+    const outcome = await this.ai.strategize(userId, input);
     await this.audit.record(userId, 'study.strategy_generated', {
       subject: input.understanding.subject,
       source: outcome.value.source,
@@ -123,7 +123,8 @@ export class StudyService {
       durationMinutes: input.durationMinutes,
       strictness: input.strictness,
       restrictionIds: input.restrictionIds,
-      extraRestrictions: input.extraRestrictions,
+      extraRestrictions: input.extraRestrictions.filter((rule) => rule.effect !== 'allow'),
+      learningResources: input.learningResources,
       completionMode: input.completionMode,
       maxDurationMinutes: input.maxDurationMinutes,
       breakPlan: input.breakPlan ?? null,
@@ -135,7 +136,7 @@ export class StudyService {
     // Manual (saved) restrictions and session-scoped restrictions both become
     // manual rules in the signed policy, so neither the AI nor a later edit
     // can override them.
-    const appliedRestrictions = input.extraRestrictions;
+    const appliedRestrictions = input.extraRestrictions.filter((rule) => rule.effect !== 'allow');
     warnings.push(...prepared.preview.warnings);
     if (input.extraRestrictions.length === 0) {
       warnings.push(
@@ -148,6 +149,7 @@ export class StudyService {
       understanding,
       strategy: input.strategy ?? null,
       appliedRestrictions,
+      learningResources: prepared.preview.learningResources,
       warnings,
       serverTime: prepared.serverTime,
     };

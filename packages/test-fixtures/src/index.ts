@@ -224,6 +224,73 @@ export const POLICY_VECTORS: PolicyVector[] = [
     expected: { decision: 'allow', reasonCode: 'session_rule_allow' },
   },
   {
+    name: 'session-page-allow-exact',
+    description: 'A configured learning page is allowed without opening other pages on the same platform.',
+    policy: buildTestPolicy({
+      sessionRules: {
+        allowDomains: [],
+        allowPages: [{ pageIdentity: 'youtube.com/watch?v=dQw4w9WgXcQ', label: 'Lecture' }],
+      },
+    }),
+    now: TEST_NOW.toISOString(),
+    activity: {
+      url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=30s',
+      classification: entertainmentBlock,
+    },
+    expected: { decision: 'allow', reasonCode: 'session_rule_allow' },
+  },
+  {
+    name: 'session-page-allow-other-page-not-opened',
+    description: 'A page allow rule does not allow a different page on the same shared platform.',
+    policy: buildTestPolicy({
+      sessionRules: {
+        allowDomains: [],
+        allowPages: [{ pageIdentity: 'youtube.com/watch?v=dQw4w9WgXcQ', label: 'Lecture' }],
+      },
+    }),
+    now: TEST_NOW.toISOString(),
+    activity: {
+      url: 'https://www.youtube.com/watch?v=funnycats01',
+      classification: entertainmentBlock,
+    },
+    expected: { decision: 'block', reasonCode: 'ai_irrelevant' },
+  },
+  {
+    name: 'manual-block-beats-session-allowlist',
+    description: 'A session allowlist can never reopen a manually blocked domain.',
+    policy: buildTestPolicy({ sessionRules: { allowDomains: ['instagram.com'] } }),
+    now: TEST_NOW.toISOString(),
+    activity: {
+      url: 'https://www.instagram.com/p/python-tutorial/',
+      classification: pythonAllow,
+    },
+    expected: { decision: 'block', reasonCode: 'manual_block', ruleId: instagramRule.id },
+  },
+  {
+    name: 'manual-block-beats-session-page-allow',
+    description: 'A page allow rule on a manually blocked domain is still blocked.',
+    policy: buildTestPolicy({
+      sessionRules: {
+        allowDomains: [],
+        allowPages: [{ pageIdentity: 'instagram.com/p/python-tutorial', label: 'Post' }],
+      },
+    }),
+    now: TEST_NOW.toISOString(),
+    activity: {
+      url: 'https://www.instagram.com/p/python-tutorial/',
+      classification: pythonAllow,
+    },
+    expected: { decision: 'block', reasonCode: 'manual_block', ruleId: instagramRule.id },
+  },
+  {
+    name: 'session-allowlist-expires-with-policy',
+    description: 'Learning resources apply only inside the committed session window.',
+    policy: buildTestPolicy({ sessionRules: { allowDomains: ['docs.example'] } }),
+    now: '2026-03-01T10:00:01.000Z',
+    activity: { url: 'https://docs.example/lesson' },
+    expected: { decision: 'allow', reasonCode: 'session_expired' },
+  },
+  {
     name: 'unparseable-activity-uncertain',
     description: 'Unparseable activity is surfaced as uncertain, never blocked.',
     policy: buildTestPolicy(),
@@ -238,6 +305,17 @@ export const POLICY_VECTORS: PolicyVector[] = [
     now: TEST_NOW.toISOString(),
     activity: { url: 'https://www.instagram.com/' },
     expected: { decision: 'allow', reasonCode: 'break' },
+  },
+  {
+    name: 'session-allowlist-resumes-after-break',
+    description: 'A planned break opens everything; after it ends the learning resource allowlist applies again.',
+    policy: buildTestPolicy({
+      breaks: [TEST_BREAK],
+      sessionRules: { allowDomains: ['docs.example'] },
+    }),
+    now: TEST_BREAK.endAt,
+    activity: { url: 'https://docs.example/lesson' },
+    expected: { decision: 'allow', reasonCode: 'session_rule_allow' },
   },
   {
     name: 'planned-break-skips-classification',

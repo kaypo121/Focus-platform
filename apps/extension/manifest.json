@@ -8,10 +8,8 @@
     "storage",
     "alarms",
     "declarativeNetRequest",
-    "declarativeNetRequestFeedback",
     "webNavigation",
     "tabs",
-    "scripting",
     "notifications"
   ],
   "host_permissions": [

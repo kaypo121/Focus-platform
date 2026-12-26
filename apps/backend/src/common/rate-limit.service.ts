@@ -20,12 +20,18 @@ export type RateLimitResult = {
 export class RateLimitService {
   private readonly buckets = new Map<string, Bucket>();
   private lastSweep = Date.now();
+  private static readonly MAX_BUCKETS = 10_000;
 
   consume(key: string, limit: number, windowMs: number): RateLimitResult {
     const now = Date.now();
     this.sweep(now);
     const bucket = this.buckets.get(key);
     if (!bucket || bucket.resetAt <= now) {
+      if (!bucket && this.buckets.size >= RateLimitService.MAX_BUCKETS) {
+        // Bound memory under spoofed or varied keys: drop the oldest entry.
+        const oldest = this.buckets.keys().next().value;
+        if (oldest !== undefined) this.buckets.delete(oldest);
+      }
       this.buckets.set(key, { count: 1, resetAt: now + windowMs });
       return { allowed: true, remaining: Math.max(0, limit - 1), retryAfterSeconds: 0 };
     }

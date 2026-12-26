@@ -5,7 +5,8 @@
 - Account email, display name (optional), argon2id password hash.
 - Goals: title and description you write.
 - Restrictions: domains and categories you choose.
-- Focus sessions: goal title, timing, duration, strictness, completion status, emergency release metadata.
+- Focus sessions: goal title, timing, duration, strictness, completion status, emergency release metadata, and session-scoped configuration you choose (extra restrictions and learning-resource domains/page links).
+- Session-scoped learning resources are stored with the session row and are never written to your standing restrictions; they stop applying when the session ends.
 - During **active sessions only**: page URL, hostname, path, title, a short text extract (max ~1200 characters), and YouTube video title/channel/description where available.
 - Classification decisions: decision, category, confidence, reason code, source, model version, latency.
 - Device/enforcement health: device type/name, last seen, enforcement status, degraded reason, pending event count, clock-skew diagnostics.
@@ -25,12 +26,11 @@
 |---|---|
 | `storage` | Persist the active session, signed policy, rules, time high-water mark, cache and event queue. |
 | `alarms` | End sessions on time even if no tab is open and the service worker sleeps. |
-| `declarativeNetRequest` (+ feedback) | Enforce manual domain/category blocks in the network stack before pages load. |
-| `webNavigation` | Detect top-level navigations for goal-aware decisions. |
-| `tabs` | Recover the original URL after a block redirect, and close a set-aside tab when you choose "Back to work". |
-| `notifications` | Tell you once when a session ends, so it does not finish in silence. No other notifications are sent. |
-| `scripting` | Extract minimal page signals for classification (content script). |
-| Host permissions (`http/https`) | The extension only protects the sites you browse; it cannot judge a page it cannot see. |
+| `declarativeNetRequest` | Enforce manual domain/category blocks for top-level and iframe navigations in the network stack before pages load. |
+| `webNavigation` | Detect top-level and history-state navigations for goal-aware decisions. |
+| `tabs` | Recover the original URL after a block redirect, re-check open tabs when a session starts or a break ends, and close a set-aside tab when you choose "Back to work". |
+| `notifications` | Tell you once when a session ends or a planned break starts/ends. No other notifications are sent. |
+| Host permissions (`http/https`) | The extension only protects the sites you browse; it cannot judge a page it cannot see. Content scripts declared in the manifest extract the minimal page signals. |
 
 ## How classification data is used
 
@@ -47,7 +47,7 @@ Page signals are sent to the FocusGuard backend only while a session is active, 
 
 - **Export**: Settings → Export data downloads a JSON copy of your account, goals, restrictions, sessions, policy snapshots, events, classification results, feedback, summaries and audit logs. Password and token hashes are never included.
 - **Delete**: Settings → Delete account requires your password and the word `DELETE`. It removes all owned records in one transaction, including append-only policy snapshots via a sanctioned database bypass. Audit actions are retained with the user reference cleared.
-- **Feedback**: You can mark an AI block as wrong from the block page; feedback is stored for evaluation.
+- **Feedback**: You can mark an AI block as wrong from the block page ("Wrong call? Tell us"); feedback is stored for evaluation and future configuration and does not unlock the page.
 - **Analytics**: Only operational/product events; no advertising or cross-site tracking. There is no third-party analytics script in the dashboard.
 
 ## Legal

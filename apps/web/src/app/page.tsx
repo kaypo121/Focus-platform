@@ -5,6 +5,7 @@ import Link from 'next/link';
 import type { ActiveSessionResponse, AnalyticsHistoryResponse, AnalyticsSummaryResponse, Device, SessionHistoryResponse } from '@focusguard/contracts';
 import { apiRequest } from '@/lib/api';
 import { statusLabel, statusTone, strictnessLabel } from '@/lib/labels';
+import { sessionPath } from '@/lib/active-session';
 import { useRequireAuth, AuthLoading } from '@/lib/require-auth';
 import { SessionDial } from '@/components/countdown';
 import { DayDots, Meter, Ring, RingsArt, WeekBars } from '@/components/visuals';
@@ -81,6 +82,9 @@ export default function DashboardPage() {
                 <span className="pill ok">{statusLabel(session.status)}</span>
               </div>
               <p className="hint">Ends at {session.scheduledEndAt ? new Date(session.scheduledEndAt).toLocaleTimeString() : '—'}</p>
+              <Link href={sessionPath(session.id)} className="button primary mt">
+                Resume session
+              </Link>
             </div>
           </div>
         ) : (

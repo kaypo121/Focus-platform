@@ -120,6 +120,33 @@ describe('verifySignedPolicy', () => {
   it('uses the current schema version constant', () => {
     expect(POLICY_SCHEMA_VERSION).toBe(1);
   });
+
+  it('accepts signed learning-resource page allow rules', () => {
+    const result = verifySignedPolicy(
+      signed({
+        sessionRules: {
+          allowDomains: ['docs.example'],
+          allowPages: [{ pageIdentity: 'youtube.com/watch?v=dQw4w9WgXcQ', label: 'Lecture' }],
+        },
+      }),
+      { now, keyring, userId: TEST_USER_ID, deviceId: TEST_DEVICE_ID, sessionId: TEST_SESSION_ID },
+    );
+    expect(result.ok).toBe(true);
+  });
+
+  it('rejects malformed page allow rules', () => {
+    const result = verifySignedPolicy(
+      signed({
+        sessionRules: {
+          allowDomains: [],
+          allowPages: [{ pageIdentity: '', label: 'Lecture' }],
+        },
+      }),
+      { now, keyring },
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.code).toBe('invalid_shape');
+  });
 });
 
 describe('verifySignedRelease', () => {

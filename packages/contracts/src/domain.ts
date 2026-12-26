@@ -126,9 +126,14 @@ export function normalizePageIdentity(url: string): string {
     if (path === '') path = '/';
     return `${host}${path}`;
   } catch {
-    return url.slice(0, 512);
+    // Never fall back to the raw input: it may contain credentials or query
+    // data, and using it as a cache key would let malformed URLs collide with
+    // real pages. Callers treat this sentinel as "no stable identity".
+    return INVALID_PAGE_IDENTITY;
   }
 }
+
+export const INVALID_PAGE_IDENTITY = 'invalid';
 
 export function truncate(value: string, max: number): string {
   return value.length <= max ? value : `${value.slice(0, Math.max(0, max - 1))}…`;

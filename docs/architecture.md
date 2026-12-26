@@ -28,7 +28,7 @@ One deployable NestJS application. Modules communicate through typed service int
 | `analytics` | Weekly behavioural indicators and classifier operational metrics. |
 | `account` | Export and deletion across all owned records. |
 | `flags` | Runtime flags (classifier kill switch) and capabilities. |
-| `health` | Readiness with database and classifier status. |
+| `health` | Public readiness with database status and server time only. |
 
 Layering: controller → validation/auth → service → repository → PostgreSQL.
 
@@ -60,7 +60,7 @@ No database, network, browser API, storage, or AI access. Fixed priority:
 
 1. Essential browser functions / extension pages.
 2. Manual rules — immediate block; AI cannot override.
-3. Locked session rules (allowlist reserved for a later feature).
+3. Locked session rules (allowlist of learning resources configured before the session). Manual rules above always win; page rules match only the exact normalised page identity.
 4. AI classification, bounded by `policy.classification.minConfidence`.
 5. Uncertainty — allow with a prompt; never a silent block.
 
@@ -81,8 +81,8 @@ The page signal sent to the provider is minimal: domain, path (query stripped ex
 - **Declarative Net Request** enforces manual domain/category blocks in the network stack before the page loads (`||domain` filters, main-frame only, well under the 5000 dynamic-rule cap).
 - **Content script** runs only during an active session and extracts minimal page signals. Manual blocks never reach it (DNR handles them). AI blocks redirect to the extension's block page.
 - **Popup** creates sessions, shows the committed countdown and status, and exposes emergency release. It never exposes pause/shorten/edit controls.
-- **Block page** distinguishes manual from AI blocks. AI blocks offer a one-click "This page is relevant" override that is recorded. Manual blocks deliberately have no bypass.
-- **Persistence**: `chrome.storage.local` for the active session, signed policy, installed-rule status, high-water time mark, overrides, classification cache, and queued events.
+- **Block page** distinguishes manual from AI blocks. There is no self-unlock on either: blocked pages stay closed until the session ends or a planned break starts. AI blocks offer "Wrong call? Tell us", which records classifier feedback for future configuration without opening the page. "Back to work" returns to the previous page or closes the tab and never opens the set-aside URL in pause mode. Legitimate learning resources are configured before the session and become signed session allow rules; manual blocks still win.
+- **Persistence**: `chrome.storage.local` for the active session, signed policy, installed-rule status, high-water time mark, classification cache, and queued events. The legacy `overrides` key is no longer read and is deleted on session commit and clear.
 - **Resilience**: re-verify and reinstall rules on wake/startup/update; alarms for session end; offline event queue; honest degraded reporting when permissions/rules/policy fail.
 
 The extension also adopts a session committed from the web dashboard: when it has no local session it calls `GET /sessions/active?deviceId=...`, verifies the signed policy, and installs it.

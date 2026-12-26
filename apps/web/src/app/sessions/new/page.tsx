@@ -24,8 +24,18 @@ import {
 import { apiRequest, ApiError } from '@/lib/api';
 import { strictnessLabel } from '@/lib/labels';
 import { useRequireAuth, AuthLoading } from '@/lib/require-auth';
+import { useActiveSessionRedirect } from '@/lib/use-active-session';
 
 const DURATIONS = [15, 25, 30, 45, 50, 60, 90, 120];
+
+function parseLearningResources(value: string): PrepareSessionRequest['learningResources'] {
+  return value
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(0, 50)
+    .map((entry) => ({ value: entry, label: '' }));
+}
 const ACTIVITIES: Array<{ type: ActivityType; label: string; hint: string }> = [
   { type: 'study', label: 'Study', hint: 'Learn, revise, or prepare for exams.' },
   { type: 'coding', label: 'Coding', hint: 'Build, debug, or ship code.' },
@@ -44,6 +54,7 @@ type Step = 1 | 2 | 3 | 4;
 export default function NewSessionPage() {
   const authed = useRequireAuth();
   const router = useRouter();
+  const checkingActive = useActiveSessionRedirect(authed);
 
   const [goals, setGoals] = useState<Goal[]>([]);
   const [restrictions, setRestrictions] = useState<Restriction[]>([]);
@@ -64,6 +75,7 @@ export default function NewSessionPage() {
   const [strictness, setStrictness] = useState<'normal' | 'strict'>('strict');
   const [breakPlan, setBreakPlan] = useState<BreakPlan | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
+  const [learningResourcesInput, setLearningResourcesInput] = useState('');
   const [preview, setPreview] = useState<PrepareSessionResponse | null>(null);
 
   const load = useCallback(async () => {
@@ -88,7 +100,7 @@ export default function NewSessionPage() {
     }
   }, []);
 
-  useEffect(() => { if (authed) void load(); }, [authed, load]);
+  useEffect(() => { if (authed && !checkingActive) void load(); }, [authed, checkingActive, load]);
 
   const extension = useMemo(
     () => devices.find((d) => d.type === 'chrome_extension' || d.type === 'edge_extension') ?? null,
@@ -96,7 +108,7 @@ export default function NewSessionPage() {
   );
   const selectedGoal = useMemo(() => goals.find((g) => g.id === goalId) ?? null, [goals, goalId]);
 
-  if (!authed) return <AuthLoading />;
+  if (!authed || checkingActive) return <AuthLoading />;
 
   function setDuration(value: number) { setDurationMinutes(value); setCustomDuration(String(value)); }
   function onCustomDuration(value: string) {
@@ -147,6 +159,7 @@ export default function NewSessionPage() {
         strictness,
         restrictionIds: selected,
         extraRestrictions: [],
+        learningResources: parseLearningResources(learningResourcesInput),
         completionMode: 'fixed_duration',
         breakPlan,
         deviceId: extension.id,
@@ -334,6 +347,18 @@ export default function NewSessionPage() {
                 })}
               </div>
             )}
+            <div className="field">
+              <label htmlFor="learningResources">Learning resources (optional)</label>
+              <textarea
+                id="learningResources"
+                rows={3}
+                maxLength={4000}
+                value={learningResourcesInput}
+                onChange={(e) => setLearningResourcesInput(e.target.value)}
+                placeholder={'One site or page link per line, e.g.\nkhanacademy.org\nhttps://www.youtube.com/watch?v=...'}
+              />
+              <p className="hint small">Allowed for this session only. Add a full page link to allow just that page on a shared platform; a bare domain allows that site. Your manual restrictions always stay closed.</p>
+            </div>
             <div className="row">
               <button className="button ghost" type="button" onClick={() => setStep(2)}>Back</button>
               <button className="button primary" type="button" onClick={() => void prepare()} disabled={busy || !durationValid}>{busy ? 'Preparing...' : 'Review commitment'}</button>
@@ -364,6 +389,16 @@ export default function NewSessionPage() {
                 <div className="chips">{preview.preview.restrictions.map((r) => <span key={`${r.kind}:${r.value}`} className="pill">{r.label}</span>)}</div>
               )}
             </div>
+            {preview.preview.learningResources.length > 0 && (
+              <div>
+                <p className="label faint small">Learning resources for this session</p>
+                <div className="chips">
+                  {preview.preview.learningResources.map((r) => (
+                    <span key={`${r.kind}:${r.value}`} className="pill ok">{r.label || r.value}</span>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="card">
               <strong>Before you commit</strong>
               <ul className="muted small">{preview.preview.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>

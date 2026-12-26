@@ -39,7 +39,8 @@ async function getCached(goalId: string, pageIdentity: string): Promise<CachedCl
   const cache = await readCache();
   const entry = cache[cacheKey(goalId, pageIdentity)];
   if (!entry) return null;
-  if (Date.parse(entry.cachedUntil) < Date.now()) {
+  const expiry = Date.parse(entry.cachedUntil);
+  if (!Number.isFinite(expiry) || expiry < Date.now()) {
     delete cache[cacheKey(goalId, pageIdentity)];
     await writeCache(cache);
     return null;
@@ -86,6 +87,7 @@ export async function classifyPage(input: {
       },
     });
 
+    const parsedUntil = response.cachedUntil ? Date.parse(response.cachedUntil) : NaN;
     const classification: CachedClassification = {
       decision: response.decision,
       category: response.category,
@@ -94,7 +96,9 @@ export async function classifyPage(input: {
       source: response.source === 'rule' ? 'rule' : response.source,
       modelVersion: response.modelVersion,
       cachedAt: new Date().toISOString(),
-      cachedUntil: response.cachedUntil ?? new Date(Date.now() + LOCAL_CACHE_TTL_MS).toISOString(),
+      cachedUntil: Number.isFinite(parsedUntil)
+        ? response.cachedUntil!
+        : new Date(Date.now() + LOCAL_CACHE_TTL_MS).toISOString(),
     };
     await putCached(input.goalId, pageIdentity, classification);
     return { ok: true, classification, pageIdentity };

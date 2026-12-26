@@ -1,6 +1,14 @@
 ﻿import { randomUUID } from 'node:crypto';
 import { Inject, Injectable } from '@nestjs/common';
-import { planBreaks } from '@focusguard/contracts';
+import {
+  INVALID_PAGE_IDENTITY,
+  domainMatches,
+  domainsForCategory,
+  isRestrictionCategory,
+  normalizeHostname,
+  normalizePageIdentity,
+  planBreaks,
+} from '@focusguard/contracts';
 import type {
   ActiveSessionResponse,
   CompleteSessionRequest,
@@ -62,7 +70,10 @@ export class SessionsService {
       ? await this.restrictions.resolveForSession(userId, input.restrictionIds)
       : [];
 
-    // Reject while an active session exists.
+    // An active session whose committed end time has passed is finalized
+    // first, so returning after expiry does not look like a duplicate session.
+    await this.finalizeExpired(userId);
+    // Reject while a still-running active session exists.
     const existing = await this.repo.findActive(userId);
     if (existing) {
       throw AppError.conflict('You already have an active session. Complete it before starting a new one.');
@@ -80,6 +91,41 @@ export class SessionsService {
     const completionMode = input.completionMode;
     const maxDurationMinutes = completionMode === 'fixed_duration' ? null : input.maxDurationMinutes ?? null;
 
+    // Session-scoped blocks and learning-resource allows share the existing
+    // extraRestrictions JSON column (no schema change); `effect` distinguishes
+    // them. Allow entries become sessionRules in the signed policy.
+    const allowedResources = new Map<string, { kind: 'domain' | 'page'; value: string; label: string }>();
+    const addAllowResource = (raw: { value: string; label?: string }) => {
+      const normalized = normalizeLearningResource(raw);
+      allowedResources.set(`${normalized.kind}:${normalized.value}`, normalized);
+    };
+    for (const rule of input.extraRestrictions) {
+      if (rule.effect !== 'allow') continue;
+      addAllowResource({
+        value: rule.kind === 'page' ? `https://${rule.value.replace(/^https?:\/\//i, '')}` : rule.value,
+        label: rule.label,
+      });
+    }
+    for (const resource of input.learningResources) addAllowResource(resource);
+
+    const extraBlocks = input.extraRestrictions.filter((rule) => rule.effect !== 'allow');
+    const storedExtraRules: StoredSessionRule[] = [
+      ...extraBlocks.map((rule) => ({
+        kind: rule.kind as 'domain' | 'category',
+        value: rule.value,
+        label: rule.label,
+        source: rule.source,
+        effect: 'block' as const,
+      })),
+      ...[...allowedResources.values()].map((resource) => ({
+        kind: resource.kind,
+        value: resource.value,
+        label: resource.label,
+        source: 'manual' as const,
+        effect: 'allow' as const,
+      })),
+    ];
+
     const session = await this.repo.create({
       userId,
       goalId: input.goalId ?? null,
@@ -93,13 +139,13 @@ export class SessionsService {
       durationMinutes: input.durationMinutes,
       completionMode,
       maxDurationMinutes,
-      extraRestrictions: input.extraRestrictions,
+      extraRestrictions: storedExtraRules,
       breakPlan: input.breakPlan ?? null,
       restrictionIds: restrictionRules.map((r) => r.id),
     });
 
     const warnings: string[] = [];
-    if (restrictionRules.length === 0 && input.extraRestrictions.length === 0) {
+    if (restrictionRules.length === 0 && extraBlocks.length === 0) {
       warnings.push('No manual restrictions selected. The AI classifier will decide what to block.');
     }
     if (input.strictness === 'strict') {
@@ -118,11 +164,34 @@ export class SessionsService {
         `${plannedBreaks} planned ${plannedBreaks === 1 ? 'break' : 'breaks'} of ${input.breakPlan!.breakMinutes} minutes are built in. Your blocked sites open during them and close again by themselves.`,
       );
     }
-    const extraRestrictionLabels = input.extraRestrictions.map((r) => r.label || r.value);
+    const extraRestrictionLabels = extraBlocks.map((r) => r.label || r.value);
     if (extraRestrictionLabels.length > 0) {
       warnings.push(
         `${extraRestrictionLabels.length} session-scoped restriction(s) apply until this session ends, then are removed automatically.`,
       );
+    }
+    const normalizedResources = [...allowedResources.values()];
+    if (normalizedResources.length > 0) {
+      warnings.push(
+        `${normalizedResources.length} learning resource(s) are allowed for this session only. Manual blocks still take priority.`,
+      );
+      const manualDomains = [
+        ...restrictionRules.flatMap((r) =>
+          r.kind === 'category' && isRestrictionCategory(r.value) ? domainsForCategory(r.value) : [r.value],
+        ),
+        ...extraBlocks.flatMap((r) =>
+          r.kind === 'category' && isRestrictionCategory(r.value) ? domainsForCategory(r.value) : [r.value],
+        ),
+      ];
+      const conflicts = normalizedResources.filter((resource) => {
+        const host = resource.value.split('/')[0] ?? resource.value;
+        return manualDomains.some((domain) => domainMatches(host, domain));
+      });
+      if (conflicts.length > 0) {
+        warnings.push(
+          `Manual restrictions still apply to ${conflicts.map((r) => r.label).join(', ')}: manual blocks always win over learning resources, so conflicting entries are left out of the session allowlist.`,
+        );
+      }
     }
 
     const now = new Date();
@@ -132,7 +201,7 @@ export class SessionsService {
 
     const previewRestrictions = [
       ...restrictionRules.map((r) => ({ kind: r.kind as 'domain' | 'category', value: r.value, label: r.value })),
-      ...input.extraRestrictions.map((r) => ({ kind: r.kind, value: r.value, label: r.label || r.value })),
+      ...extraBlocks.map((r) => ({ kind: r.kind as 'domain' | 'category', value: r.value, label: r.label || r.value })),
     ];
 
     return {
@@ -146,6 +215,7 @@ export class SessionsService {
         expectedEndAt: expectedEnd.toISOString(),
         strictness: input.strictness,
         restrictions: previewRestrictions,
+        learningResources: normalizedResources,
         warnings,
       },
       serverTime: now.toISOString(),
@@ -184,9 +254,17 @@ export class SessionsService {
     const restrictionRules = restrictionIds.length > 0
       ? await this.restrictions.resolveForSession(userId, restrictionIds)
       : [];
-    const extraRestrictions = Array.isArray(session.extraRestrictions)
-      ? (session.extraRestrictions as Array<{ kind: 'domain' | 'category'; value: string; label?: string }>)
+    const storedExtraRules = Array.isArray(session.extraRestrictions)
+      ? (session.extraRestrictions as StoredSessionRule[])
       : [];
+    // Older rows have no `effect`; they are blocks by default.
+    const extraRestrictions = storedExtraRules.filter(
+      (rule): rule is StoredSessionRule & { kind: 'domain' | 'category' } =>
+        rule.effect !== 'allow' && (rule.kind === 'domain' || rule.kind === 'category'),
+    );
+    const learningResources = storedExtraRules
+      .filter((rule) => rule.effect === 'allow' && (rule.kind === 'domain' || rule.kind === 'page'))
+      .map((rule) => ({ kind: rule.kind as 'domain' | 'page', value: rule.value, label: rule.label }));
 
     const startAt = new Date();
     // For task-completion modes the committed end time is the hard cap, so the
@@ -211,6 +289,7 @@ export class SessionsService {
       breakPlan: (session.breakPlan as BreakPlan | null) ?? null,
       restrictions: restrictionRules,
       extraRestrictions,
+      learningResources,
     });
 
     const envelope = this.signer.signPolicy(policy);
@@ -272,6 +351,9 @@ export class SessionsService {
   }
 
   async get(userId: string, sessionId: string): Promise<FocusSession> {
+    // Refreshing or reopening a session page after its committed end time must
+    // reflect the finalized server state, not leave the row showing as active.
+    await this.finalizeExpired(userId);
     const session = await this.repo.findForUser(userId, sessionId);
     if (!session) throw AppError.notFound('Session');
     return session;
@@ -321,6 +403,7 @@ export class SessionsService {
   }
 
   async summary(userId: string, sessionId: string) {
+    await this.finalizeExpired(userId);
     const session = await this.repo.findForUser(userId, sessionId);
     if (!session) throw AppError.notFound('Session');
 
@@ -388,9 +471,18 @@ export class SessionsService {
    * running until the condition is met or the hard cap is reached.
    */
   async reportTaskCompletion(userId: string, sessionId: string, body: { deviceId: string }) {
+    // Respect the committed end time before accepting a late report.
+    await this.finalizeExpired(userId);
     const session = await this.repo.findForUser(userId, sessionId);
     if (!session) throw AppError.notFound('Session');
-    if (session.status !== 'active') throw AppError.sessionState(`Session is not active (status: ${session.status}).`);
+    if (session.status !== 'active') {
+      // A retried report after the session already completed is the same
+      // outcome, not an error; this makes duplicate requests harmless.
+      if (session.status === 'completed' && session.completedReason === 'task_completed') {
+        return this.taskCompletionCompletedResult(session, new Date());
+      }
+      throw AppError.sessionState(`Session is not active (status: ${session.status}).`);
+    }
 
     const mode = (session.completionMode ?? 'fixed_duration') as CompletionMode;
     if (mode === 'fixed_duration') {
@@ -399,15 +491,26 @@ export class SessionsService {
     await this.devices.assertOwned(userId, body.deviceId);
 
     const now = new Date();
-    const withTask = await this.repo.setTaskCompletedAt(sessionId, now);
-    if (!withTask) throw AppError.sessionState('Session could not be updated.');
+    const wasReported = Boolean(session.taskCompletedAt);
+    let current = session;
+    if (!wasReported) {
+      const withTask = await this.repo.setTaskCompletedAt(sessionId, now);
+      if (!withTask) throw AppError.sessionState('Session could not be updated.');
+      current = withTask;
+      if (current.status !== 'active') {
+        if (current.status === 'completed' && current.completedReason === 'task_completed') {
+          return this.taskCompletionCompletedResult(current, now);
+        }
+        throw AppError.sessionState(`Session is not active (status: ${current.status}).`);
+      }
+    }
 
-    const eligible = mode === 'task_completion' || this.halfCommittedElapsed(withTask, now);
+    const eligible = mode === 'task_completion' || this.halfCommittedElapsed(current, now);
     if (!eligible) {
-      await this.audit.record(userId, 'session.task_reported', { sessionId });
+      if (!wasReported) await this.audit.record(userId, 'session.task_reported', { sessionId });
       return {
         completed: false,
-        session: toSessionDto(withTask),
+        session: toSessionDto(current),
         message: 'Objective recorded. This session ends once at least half the committed time has been served.',
         serverTime: now.toISOString(),
       };
@@ -417,14 +520,24 @@ export class SessionsService {
       actualEndAt: now,
       completedReason: 'task_completed',
     });
-    if (!updated) throw AppError.sessionState('Session could not be completed.');
+    if (!updated) {
+      const fresh = await this.repo.findForUser(userId, sessionId);
+      if (fresh?.status === 'completed' && fresh.completedReason === 'task_completed') {
+        return this.taskCompletionCompletedResult(fresh, now);
+      }
+      throw AppError.sessionState('Session could not be completed.');
+    }
 
     await this.summaries.recompute(sessionId, 'completed');
     await this.audit.record(userId, 'session.completed', { sessionId, reason: 'task_completed' });
 
+    return this.taskCompletionCompletedResult(updated, now);
+  }
+
+  private taskCompletionCompletedResult(session: FocusSession, now: Date) {
     return {
       completed: true,
-      session: toSessionDto(updated),
+      session: toSessionDto(session),
       message: 'Objective reported complete. Session ended and restrictions were released.',
       serverTime: now.toISOString(),
     };
@@ -455,6 +568,7 @@ export class SessionsService {
     const session = await this.repo.findForUser(userId, sessionId);
     if (!session) throw AppError.notFound('Session');
     if (session.status !== 'active') throw AppError.sessionState(`Session is not active (status: ${session.status}).`);
+    await this.devices.assertOwned(userId, body.deviceId);
 
     const existing = await this.repo.findEmergencyRelease(sessionId);
     const now = new Date();
@@ -561,12 +675,14 @@ export class SessionsService {
   async history(userId: string, limit: number, cursorStr?: string): Promise<SessionHistoryResponse> {
     let cursor: { createdAt: Date; id: string } | undefined;
     if (cursorStr) {
-      try {
-        const parts = cursorStr.split('|');
-        cursor = { createdAt: new Date(parts[0]!), id: parts[1]! };
-      } catch {
+      const parts = cursorStr.split('|');
+      const createdAt = parts.length === 2 ? new Date(parts[0]!) : new Date(NaN);
+      const id = parts[1] ?? '';
+      const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+      if (parts.length !== 2 || Number.isNaN(createdAt.getTime()) || !uuidPattern.test(id)) {
         throw AppError.validation('Invalid cursor format.');
       }
+      cursor = { createdAt, id };
     }
 
     const items = await this.repo.history(userId, limit, cursor);
@@ -602,10 +718,11 @@ export class SessionsService {
     const now = new Date();
     const expired = await this.repo.findExpiredActive(userId, now);
     for (const s of expired) {
-      await this.repo.transition(s.id, ['active'], 'completed', {
+      const updated = await this.repo.transition(s.id, ['active'], 'completed', {
         actualEndAt: now,
         completedReason: 'elapsed',
       });
+      if (!updated) continue;
       await this.summaries.recompute(s.id, 'completed');
       await this.audit.record(userId, 'session.auto_completed', { sessionId: s.id });
     }
@@ -652,6 +769,53 @@ function toSessionDto(session: FocusSession) {
     taskCompletedAt: session.taskCompletedAt?.toISOString() ?? null,
     completedReason: session.completedReason as any,
     createdAt: session.createdAt.toISOString(),
+  };
+}
+
+export type StoredSessionRule = {
+  kind: 'domain' | 'category' | 'page';
+  value: string;
+  label: string;
+  source: 'manual' | 'ai_recommended';
+  effect: 'block' | 'allow';
+};
+
+/**
+ * Normalises a user-configured learning resource. A bare domain (or a URL
+ * with no path) allows that host; a URL with a path becomes an exact page
+ * allow rule so shared platforms are not allowed wholesale.
+ */
+export function normalizeLearningResource(input: { value: string; label?: string }): {
+  kind: 'domain' | 'page';
+  value: string;
+  label: string;
+} {
+  const raw = input.value.trim();
+  if (!raw) throw AppError.validation('Enter a learning resource website or page link.');
+  const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(raw) ? raw : `https://${raw}`;
+  let url: URL;
+  try {
+    url = new URL(candidate);
+  } catch {
+    throw AppError.validation(`"${raw}" is not a valid website or page link.`);
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    throw AppError.validation('Learning resources must be http:// or https:// links or plain domains.');
+  }
+  const host = normalizeHostname(url.hostname);
+  if (!host) throw AppError.validation(`"${raw}" is not a valid website or page link.`);
+  const path = url.pathname.replace(/\/+$/, '');
+  if (!path) {
+    return { kind: 'domain', value: host, label: (input.label?.trim() || host).slice(0, 120) };
+  }
+  const identity = normalizePageIdentity(url.toString());
+  if (!identity || identity === INVALID_PAGE_IDENTITY || identity.length > 512) {
+    throw AppError.validation(`"${raw}" is not a valid page link.`);
+  }
+  return {
+    kind: 'page',
+    value: identity,
+    label: (input.label?.trim() || `${host}${path}`).slice(0, 120),
   };
 }
 

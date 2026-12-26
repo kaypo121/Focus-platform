@@ -31,7 +31,7 @@ export const apiErrorSchema = z.object({
   code: z.enum(API_ERROR_CODES),
   message: z.string(),
   requestId: z.string(),
-  details: z.record(z.unknown()).optional(),
+  details: z.record(z.string(), z.unknown()).optional(),
 });
 
 export type ApiErrorBody = z.infer<typeof apiErrorSchema>;

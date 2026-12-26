@@ -10,6 +10,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/db/migrate.ts",
+    "db:provision-app-role": "tsx src/db/provision-app-role.ts",
     "db:seed": "tsx src/db/seed.ts",
     "test": "vitest run --config vitest.config.ts",
     "test:unit": "vitest run --config vitest.config.ts",
@@ -26,13 +27,13 @@
     "@nestjs/swagger": "^11.0.5",
     "@node-rs/argon2": "^2.0.2",
     "@sentry/node": "^9.5.0",
-    "drizzle-orm": "^0.39.3",
+    "drizzle-orm": "^0.45.4",
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.2",
     "postgres": "^3.4.5",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.2",
-    "zod": "^3.24.1"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/express": "^5.0.0",

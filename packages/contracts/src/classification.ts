@@ -56,7 +56,10 @@ export const classifyRequestSchema = z.object({
   sessionId: z.string().uuid(),
   deviceId: z.string().uuid(),
   signal: pageSignalSchema,
-  /** Client cache hint: allows the extension to skip a request entirely. */
+  /**
+   * Deprecated client cache hint, kept for wire compatibility. The server
+   * always derives the identity from `signal.url` and ignores this value.
+   */
   pageIdentity: z.string().max(512).optional(),
 });
 export type ClassifyRequest = z.infer<typeof classifyRequestSchema>;

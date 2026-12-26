@@ -23,7 +23,7 @@ export const domainValueSchema = z
   .transform((value, ctx) => {
     const normalized = normalizeDomainRule(value);
     if (!normalized) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, message: 'Enter a valid domain, for example instagram.com.' });
+      ctx.addIssue({ code: 'custom', message: 'Enter a valid domain, for example instagram.com.' });
       return z.NEVER;
     }
     return normalized;

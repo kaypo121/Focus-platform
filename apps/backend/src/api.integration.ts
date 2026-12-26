@@ -1,12 +1,16 @@
-import { beforeAll, afterAll, describe, expect, it } from 'vitest';
+import { beforeAll, afterAll, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import type { INestApplication } from '@nestjs/common';
-import { verifyPayloadSignature } from '@focusguard/policy-schema';
+import { evaluateActivity } from '@focusguard/policy-engine';
+import { verifyPayloadSignature, type SessionPolicy } from '@focusguard/policy-schema';
+import { planBreaks } from '@focusguard/contracts';
 import type {
   ActiveSessionResponse,
   AuthResponse,
+  FocusSession,
   PrepareSessionResponse,
   StartSessionResponse,
+  TaskCompletionResponse,
 } from '@focusguard/contracts';
 
 /**
@@ -352,6 +356,400 @@ describe('FocusGuard API journey', () => {
       .set(headers)
       .send({ deviceId: device.body.id, reasonCategory: 'other', reason: 'Test cleanup release.' })
       .expect(200);
+    await api
+      .delete('/api/v1/account')
+      .set(headers)
+      .send({ password: 'Integration-Password-2026', confirmation: 'DELETE' })
+      .expect(204);
+  });
+
+  it('keeps configured learning resources session-scoped and subordinate to manual blocks', async () => {
+    const account = await register();
+    const headers = await auth(account);
+    const goal = await api
+      .post('/api/v1/goals')
+      .set(headers)
+      .send({ title: 'Learn databases', description: 'Study database normalisation and practise SQL.' })
+      .expect(201);
+    const device = await api
+      .post('/api/v1/devices/register')
+      .set(headers)
+      .send({ type: 'chrome_extension', name: 'Resources Chrome' })
+      .expect(201);
+    account.deviceId = device.body.id as string;
+    const restriction = await api
+      .post('/api/v1/restrictions')
+      .set(headers)
+      .send({ kind: 'domain', value: 'blocked.example' })
+      .expect(201);
+
+    // Invalid learning resources are rejected before a session is created.
+    await api
+      .post('/api/v1/sessions/prepare')
+      .set(headers)
+      .send({
+        goalId: goal.body.id,
+        durationMinutes: 30,
+        strictness: 'strict',
+        restrictionIds: [],
+        learningResources: [{ value: 'not a valid link' }],
+        deviceId: account.deviceId,
+      })
+      .expect(400);
+
+    const prepared = await api
+      .post('/api/v1/sessions/prepare')
+      .set(headers)
+      .send({
+        goalId: goal.body.id,
+        durationMinutes: 30,
+        strictness: 'strict',
+        restrictionIds: [restriction.body.id],
+        learningResources: [
+          { value: 'blocked.example', label: 'Conflicting resource' },
+          { value: 'docs.example', label: 'Docs site' },
+          { value: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', label: 'Lecture' },
+          { value: 'https://platform.example/course/module-1', label: 'Module 1' },
+        ],
+        deviceId: account.deviceId,
+      })
+      .expect(201);
+    const preview = prepared.body as PrepareSessionResponse;
+    expect(preview.preview.learningResources).toEqual(
+      expect.arrayContaining([
+        { kind: 'domain', value: 'docs.example', label: 'Docs site' },
+        { kind: 'page', value: 'youtube.com/watch?v=dQw4w9WgXcQ', label: 'Lecture' },
+        { kind: 'page', value: 'platform.example/course/module-1', label: 'Module 1' },
+        { kind: 'domain', value: 'blocked.example', label: 'Conflicting resource' },
+      ]),
+    );
+    expect(preview.preview.learningResources).toHaveLength(4);
+    expect(preview.preview.warnings.join(' ')).toMatch(/Manual restrictions still apply to Conflicting resource/);
+
+    const started = await api
+      .post(`/api/v1/sessions/${preview.session.id}/start`)
+      .set(headers)
+      .send({})
+      .expect(200);
+    const body = started.body as StartSessionResponse;
+    const policy = body.policy as unknown as SessionPolicy;
+    const configModule = await import('./config/env');
+    const publicKey = (await import('@focusguard/policy-schema')).derivePublicKey(
+      configModule.loadConfig().signingPrivateKey,
+    );
+    expect(verifyPayloadSignature(body.policy, body.signature, publicKey)).toBe(true);
+
+    expect(policy.manualRules.some((rule) => rule.domains.includes('blocked.example'))).toBe(true);
+    expect(policy.sessionRules.allowDomains).toContain('docs.example');
+    expect(policy.sessionRules.allowDomains).not.toContain('blocked.example');
+    expect(policy.sessionRules.allowPages).toEqual(
+      expect.arrayContaining([
+        { pageIdentity: 'youtube.com/watch?v=dQw4w9WgXcQ', label: 'Lecture' },
+        { pageIdentity: 'platform.example/course/module-1', label: 'Module 1' },
+      ]),
+    );
+    expect(policy.sessionRules.allowPages).toHaveLength(2);
+
+    const now = new Date();
+    const relevant = {
+      decision: 'allow' as const,
+      confidence: 0.99,
+      category: 'educational',
+      source: 'llm' as const,
+      modelVersion: 'test-model',
+    };
+    // A manual block beats both the learning-resource allowlist and the AI.
+    const manualWins = evaluateActivity(policy, now, {
+      url: 'https://blocked.example/lecture',
+      classification: relevant,
+    });
+    expect(manualWins.decision).toBe('block');
+    expect(manualWins.reasonCode).toBe('manual_block');
+    // Domain resources cover subdomains; page resources match only that page.
+    expect(evaluateActivity(policy, now, { url: 'https://sub.docs.example/guide' }).reasonCode).toBe('session_rule_allow');
+    expect(
+      evaluateActivity(policy, now, { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' }).reasonCode,
+    ).toBe('session_rule_allow');
+    expect(
+      evaluateActivity(policy, now, { url: 'https://www.youtube.com/watch?v=other12345' }).decision,
+    ).toBe('uncertain');
+    expect(
+      evaluateActivity(policy, now, { url: 'https://platform.example/course/module-1' }).reasonCode,
+    ).toBe('session_rule_allow');
+    expect(
+      evaluateActivity(policy, now, { url: 'https://platform.example/course/module-2' }).decision,
+    ).toBe('uncertain');
+
+    // Feedback records a correction for future configuration but never changes this session's policy.
+    await api
+      .post('/api/v1/feedback')
+      .set(headers)
+      .send({
+        sessionId: preview.session.id,
+        pageIdentity: 'platform.example/course/module-2',
+        url: 'https://platform.example/course/module-2',
+        domain: 'platform.example',
+        classifierDecision: 'block',
+        userLabel: 'relevant',
+      })
+      .expect(201);
+    const active = await api
+      .get('/api/v1/sessions/active')
+      .query({ deviceId: account.deviceId })
+      .set(headers)
+      .expect(200);
+    expect((active.body as ActiveSessionResponse).policy).toEqual(body.policy);
+
+    await api
+      .post(`/api/v1/sessions/${preview.session.id}/emergency-exit`)
+      .set(headers)
+      .send({ deviceId: account.deviceId, reasonCategory: 'other', reason: 'Test cleanup release.' })
+      .expect(200);
+
+    // The next session starts clean: learning resources are never persisted.
+    const next = await api
+      .post('/api/v1/sessions/prepare')
+      .set(headers)
+      .send({
+        goalId: goal.body.id,
+        durationMinutes: 30,
+        strictness: 'strict',
+        restrictionIds: [],
+        deviceId: account.deviceId,
+      })
+      .expect(201);
+    const nextStarted = await api
+      .post(`/api/v1/sessions/${next.body.session.id}/start`)
+      .set(headers)
+      .send({})
+      .expect(200);
+    const nextPolicy = (nextStarted.body as StartSessionResponse).policy as unknown as SessionPolicy;
+    expect(nextPolicy.sessionRules).toEqual({ allowDomains: [] });
+
+    await api
+      .post(`/api/v1/sessions/${next.body.session.id}/emergency-exit`)
+      .set(headers)
+      .send({ deviceId: account.deviceId, reasonCategory: 'other', reason: 'Test cleanup release.' })
+      .expect(200);
+    await api
+      .delete('/api/v1/account')
+      .set(headers)
+      .send({ password: 'Integration-Password-2026', confirmation: 'DELETE' })
+      .expect(204);
+  });
+
+  it('restores the same active session with persisted task progress, breaks and no duplicate session', async () => {
+    const account = await register();
+    const headers = await auth(account);
+    const goal = await api
+      .post('/api/v1/goals')
+      .set(headers)
+      .send({ title: 'Revise graph algorithms', description: 'Study breadth-first and depth-first traversal for the exam.' })
+      .expect(201);
+    const device = await api
+      .post('/api/v1/devices/register')
+      .set(headers)
+      .send({ type: 'chrome_extension', name: 'Restore Chrome' })
+      .expect(201);
+    account.deviceId = device.body.id as string;
+
+    const prepared = await api
+      .post('/api/v1/sessions/prepare')
+      .set(headers)
+      .send({
+        goalId: goal.body.id,
+        durationMinutes: 90,
+        strictness: 'strict',
+        completionMode: 'combined',
+        maxDurationMinutes: 90,
+        breakPlan: { focusMinutes: 25, breakMinutes: 5 },
+        restrictionIds: [],
+        deviceId: account.deviceId,
+      })
+      .expect(201);
+    const preparedSession = prepared.body.session as FocusSession;
+    expect(preparedSession.breakPlan).toEqual({ focusMinutes: 25, breakMinutes: 5 });
+
+    const started = await api
+      .post(`/api/v1/sessions/${preparedSession.id}/start`)
+      .set(headers)
+      .send({})
+      .expect(200);
+    const startedBody = started.body as StartSessionResponse;
+    const initial = startedBody.session;
+    const signedBreaks =
+      (startedBody.policy as { breaks?: Array<{ startAt: string; endAt: string }> }).breaks ?? [];
+    expect(signedBreaks).toHaveLength(2);
+
+    // Navigating away and returning (or refreshing) reads the original session
+    // and its committed timings, without starting anything.
+    const secondRead = await api.get(`/api/v1/sessions/${initial.id}`).set(headers).expect(200);
+    const restored = secondRead.body as FocusSession;
+    expect(restored.id).toBe(initial.id);
+    expect(restored.status).toBe('active');
+    expect(restored.startAt).toBe(initial.startAt);
+    expect(restored.scheduledEndAt).toBe(initial.scheduledEndAt);
+    expect(restored.breakPlan).toEqual({ focusMinutes: 25, breakMinutes: 5 });
+    expect(restored.taskCompletedAt).toBeNull();
+    // The same fixed break windows come back out of the persisted session row.
+    expect(
+      planBreaks(new Date(restored.startAt!), new Date(restored.scheduledEndAt!), restored.breakPlan!),
+    ).toEqual(signedBreaks);
+
+    const active = await api.get('/api/v1/sessions/active').set(headers).expect(200);
+    const activeBody = active.body as ActiveSessionResponse;
+    expect(activeBody.session?.id).toBe(initial.id);
+    expect(activeBody.policy).toEqual(startedBody.policy);
+
+    // Starting another session while this one runs is refused: no duplicate session.
+    await api
+      .post('/api/v1/sessions/prepare')
+      .set(headers)
+      .send({
+        goalId: goal.body.id,
+        durationMinutes: 30,
+        strictness: 'normal',
+        restrictionIds: [],
+        deviceId: account.deviceId,
+      })
+      .expect(409);
+
+    // Reporting the objective done before half the committed time records the
+    // completion but keeps the session active.
+    const firstReport = await api
+      .post(`/api/v1/sessions/${initial.id}/task-completion`)
+      .set(headers)
+      .send({ deviceId: account.deviceId })
+      .expect(200);
+    const firstBody = firstReport.body as TaskCompletionResponse;
+    expect(firstBody.completed).toBe(false);
+    expect(firstBody.session.id).toBe(initial.id);
+    expect(firstBody.session.status).toBe('active');
+    expect(firstBody.session.taskCompletedAt).not.toBeNull();
+
+    // A repeated report (double click, retry or another tab) is harmless: same
+    // session, same first timestamp, no second completion.
+    const duplicateReport = await api
+      .post(`/api/v1/sessions/${initial.id}/task-completion`)
+      .set(headers)
+      .send({ deviceId: account.deviceId })
+      .expect(200);
+    const duplicateBody = duplicateReport.body as TaskCompletionResponse;
+    expect(duplicateBody.completed).toBe(false);
+    expect(duplicateBody.session.id).toBe(initial.id);
+    expect(duplicateBody.session.taskCompletedAt).toBe(firstBody.session.taskCompletedAt);
+
+    // Reopening after a refresh restores the persisted completed-task state.
+    const afterReport = await api.get(`/api/v1/sessions/${initial.id}`).set(headers).expect(200);
+    const afterReportSession = afterReport.body as FocusSession;
+    expect(afterReportSession.id).toBe(initial.id);
+    expect(afterReportSession.status).toBe('active');
+    expect(afterReportSession.taskCompletedAt).toBe(firstBody.session.taskCompletedAt);
+
+    // Another account can neither read nor act on this session.
+    const bob = await register();
+    const bobHeaders = await auth(bob);
+    const bobDevice = await api
+      .post('/api/v1/devices/register')
+      .set(bobHeaders)
+      .send({ type: 'chrome_extension', name: 'Bob Chrome' })
+      .expect(201);
+    await api.get(`/api/v1/sessions/${initial.id}`).set(bobHeaders).expect(404);
+    await api.get(`/api/v1/sessions/${initial.id}/summary`).set(bobHeaders).expect(404);
+    await api
+      .post(`/api/v1/sessions/${initial.id}/task-completion`)
+      .set(bobHeaders)
+      .send({ deviceId: bobDevice.body.id })
+      .expect(404);
+    await api
+      .post(`/api/v1/sessions/${initial.id}/emergency-exit`)
+      .set(bobHeaders)
+      .send({ deviceId: bobDevice.body.id, reasonCategory: 'other', reason: 'Attempting to end another user session.' })
+      .expect(404);
+
+    await api
+      .post(`/api/v1/sessions/${initial.id}/emergency-exit`)
+      .set(headers)
+      .send({ deviceId: account.deviceId, reasonCategory: 'other', reason: 'Test cleanup release for restored session.' })
+      .expect(200);
+    await api
+      .delete('/api/v1/account')
+      .set(headers)
+      .send({ password: 'Integration-Password-2026', confirmation: 'DELETE' })
+      .expect(204);
+    await api
+      .delete('/api/v1/account')
+      .set(bobHeaders)
+      .send({ password: 'Integration-Password-2026', confirmation: 'DELETE' })
+      .expect(204);
+  });
+
+  it('finalizes an expired active session on read and allows a fresh session afterwards', async () => {
+    const account = await register();
+    const headers = await auth(account);
+    const goal = await api
+      .post('/api/v1/goals')
+      .set(headers)
+      .send({ title: 'Short revision block', description: 'A short fixed-duration revision session for expiry testing.' })
+      .expect(201);
+    const device = await api
+      .post('/api/v1/devices/register')
+      .set(headers)
+      .send({ type: 'chrome_extension', name: 'Expiry Chrome' })
+      .expect(201);
+    account.deviceId = device.body.id as string;
+
+    const prepared = await api
+      .post('/api/v1/sessions/prepare')
+      .set(headers)
+      .send({
+        goalId: goal.body.id,
+        durationMinutes: 5,
+        strictness: 'strict',
+        restrictionIds: [],
+        deviceId: account.deviceId,
+      })
+      .expect(201);
+    const sessionId = prepared.body.session.id as string;
+    await api.post(`/api/v1/sessions/${sessionId}/start`).set(headers).send({}).expect(200);
+
+    const realNow = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(realNow + 6 * 60_000);
+
+      // Reading the session after its committed end time finalizes it server-side.
+      const detail = await api.get(`/api/v1/sessions/${sessionId}`).set(headers).expect(200);
+      const expired = detail.body as FocusSession;
+      expect(expired.id).toBe(sessionId);
+      expect(expired.status).toBe('completed');
+      expect(expired.completedReason).toBe('elapsed');
+      expect(expired.actualEndAt).not.toBeNull();
+
+      const summary = await api.get(`/api/v1/sessions/${sessionId}/summary`).set(headers).expect(200);
+      expect(summary.body.completionStatus).toBe('completed');
+
+      const active = await api.get('/api/v1/sessions/active').set(headers).expect(200);
+      expect((active.body as ActiveSessionResponse).session).toBeNull();
+
+      // The expired session no longer blocks preparing a new one after returning.
+      const fresh = await api
+        .post('/api/v1/sessions/prepare')
+        .set(headers)
+        .send({
+          goalId: goal.body.id,
+          durationMinutes: 5,
+          strictness: 'strict',
+          restrictionIds: [],
+          deviceId: account.deviceId,
+        })
+        .expect(201);
+      expect(fresh.body.session.id).not.toBe(sessionId);
+      expect(fresh.body.session.status).toBe('configuring');
+    } finally {
+      vi.useRealTimers();
+    }
+
     await api
       .delete('/api/v1/account')
       .set(headers)

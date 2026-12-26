@@ -49,6 +49,7 @@ export class OllamaClassifierProvider implements ClassifierProvider {
       response = await fetch(url, {
         method: 'POST',
         signal,
+        redirect: 'error',
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({
           model: this.modelVersion,

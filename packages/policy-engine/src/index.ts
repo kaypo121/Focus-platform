@@ -1,4 +1,4 @@
-import { domainMatches, normalizeHostname } from '@focusguard/contracts';
+import { domainMatches, normalizeHostname, normalizePageIdentity } from '@focusguard/contracts';
 import {
   activeBreak,
   isEssentialUrl,
@@ -83,8 +83,16 @@ export function evaluateActivity(policy: SessionPolicy, now: Date, activity: Act
     }
   }
 
-  // Priority 3: session rules (allowlist). Reserved for goal-specific
-  // allowlists; empty in the MVP.
+  // Priority 3: session rules (allowlist) configured before the session
+  // started. Manual restrictions above win, so an allowlist can never reopen a
+  // blocked site. Page rules are exact so shared platforms are not opened wholesale.
+  const pageIdentity = normalizePageIdentity(url);
+  const allowedPage = (policy.sessionRules.allowPages ?? []).find(
+    (rule) => rule.pageIdentity === pageIdentity,
+  );
+  if (allowedPage) {
+    return { decision: 'allow', reasonCode: 'session_rule_allow', detail: allowedPage.label };
+  }
   if (policy.sessionRules.allowDomains.some((domain) => domainMatches(host, domain))) {
     return { decision: 'allow', reasonCode: 'session_rule_allow' };
   }

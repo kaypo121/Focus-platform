@@ -7,11 +7,13 @@
  * root `build` script guarantees this).
  *
  * Public verification keys are injected at build time from VITE_POLICY_PUBLIC_KEYS
- * so the private signing key never reaches the bundle.
+ * so the private signing key never reaches the bundle. A missing or malformed
+ * keyring fails the build instead of shipping an extension that can never
+ * verify a policy.
  */
 import { build, context } from 'esbuild';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, cpSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, cpSync, rmSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -20,7 +22,44 @@ const root = resolve(here, '../..');
 const distDir = process.env.EXTENSION_OUT_DIR ? resolve(process.env.EXTENSION_OUT_DIR) : join(here, 'dist');
 const watch = process.argv.includes('--watch');
 
-mkdirSync(distDir, { recursive: true });
+const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+const HEX_PUBLIC_KEY = /^[0-9a-f]{64}$/i;
+
+function assertSafeOutputDir(dir) {
+  const forbidden = [here, root, join(here, 'src'), join(here, 'e2e'), join(here, 'fonts'), join(here, 'icons')];
+  for (const target of forbidden) {
+    if (dir === target) throw new Error(`Refusing to clean unsafe extension output directory: ${dir}`);
+  }
+  // Refuse any ancestor of the extension directory or the repository root.
+  for (const target of [here, root]) {
+    const rel = relative(dir, target);
+    if (rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))) {
+      throw new Error(`Refusing to clean unsafe extension output directory: ${dir}`);
+    }
+  }
+  const rel = relative(here, dir);
+  if (!rel.startsWith('..') && !isAbsolute(rel)) {
+    for (const protectedDir of ['src', 'e2e', 'fonts', 'icons']) {
+      if (rel === protectedDir || rel.startsWith(`${protectedDir}${sep}`)) {
+        throw new Error(`Refusing to clean unsafe extension output directory: ${dir}`);
+      }
+    }
+  }
+}
+
+function validateBaseUrl(name, value) {
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error(`${name} must be a valid URL (received ${JSON.stringify(value)}).`);
+  }
+  const local = LOCAL_HOSTS.has(parsed.hostname);
+  if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && local)) {
+    throw new Error(`${name} must use HTTPS (HTTP is allowed only for localhost).`);
+  }
+  return value.replace(/\/$/, '');
+}
 
 /** Values from apps/extension/.env; variables already set in the environment win, as they do for the backend. */
 function readExtensionEnv() {
@@ -28,23 +67,48 @@ function readExtensionEnv() {
   const text = existsSync(envPath) ? readFileSync(envPath, 'utf8') : '';
   const fromFile = (name) => new RegExp(`^${name}=(.*)$`, 'm').exec(text)?.[1]?.trim();
   const keysRaw = process.env.VITE_POLICY_PUBLIC_KEYS ?? fromFile('VITE_POLICY_PUBLIC_KEYS');
-  const values = {
-    apiBaseUrl: process.env.VITE_API_BASE_URL ?? fromFile('VITE_API_BASE_URL') ?? 'http://localhost:4000',
-    publicKeys: {},
-  };
-  if (keysRaw) {
-    try {
-      values.publicKeys = JSON.parse(keysRaw);
-    } catch {
-      // Keep the empty keyring; policies will fail verification loudly rather
-      // than being silently enforced with the wrong key.
+  if (!keysRaw) {
+    throw new Error('VITE_POLICY_PUBLIC_KEYS is missing. Run `pnpm keys:generate --write` first.');
+  }
+  let publicKeys;
+  try {
+    publicKeys = JSON.parse(keysRaw);
+  } catch {
+    throw new Error('VITE_POLICY_PUBLIC_KEYS is not valid JSON.');
+  }
+  if (!publicKeys || typeof publicKeys !== 'object' || Array.isArray(publicKeys)) {
+    throw new Error('VITE_POLICY_PUBLIC_KEYS must be a JSON object mapping keyId to a hex public key.');
+  }
+  const entries = Object.entries(publicKeys);
+  if (entries.length === 0) {
+    throw new Error('VITE_POLICY_PUBLIC_KEYS is empty; at least one verification key is required.');
+  }
+  for (const [keyId, value] of entries) {
+    if (keyId.length === 0 || keyId.length > 64) {
+      throw new Error(`VITE_POLICY_PUBLIC_KEYS has an invalid key id: ${JSON.stringify(keyId)}`);
+    }
+    if (typeof value !== 'string' || !HEX_PUBLIC_KEY.test(value)) {
+      throw new Error(`VITE_POLICY_PUBLIC_KEYS entry ${JSON.stringify(keyId)} must be a 32-byte hex public key.`);
     }
   }
-  return values;
+  const apiBaseUrl = validateBaseUrl(
+    'VITE_API_BASE_URL',
+    process.env.VITE_API_BASE_URL ?? fromFile('VITE_API_BASE_URL') ?? 'http://localhost:4000',
+  );
+  const webBaseUrl = validateBaseUrl(
+    'VITE_WEB_BASE_URL',
+    process.env.VITE_WEB_BASE_URL ?? fromFile('VITE_WEB_BASE_URL') ?? 'http://localhost:3000',
+  );
+  return { apiBaseUrl, webBaseUrl, publicKeys };
 }
 
 const extensionEnv = readExtensionEnv();
-const publicKeys = extensionEnv.publicKeys;
+
+if (!watch) {
+  assertSafeOutputDir(distDir);
+  rmSync(distDir, { recursive: true, force: true });
+}
+mkdirSync(distDir, { recursive: true });
 
 const common = {
   bundle: true,
@@ -55,8 +119,9 @@ const common = {
   legalComments: 'none',
   logLevel: 'info',
   define: {
-    __POLICY_PUBLIC_KEYS__: JSON.stringify(publicKeys),
+    __POLICY_PUBLIC_KEYS__: JSON.stringify(extensionEnv.publicKeys),
     __API_BASE_URL__: JSON.stringify(extensionEnv.apiBaseUrl),
+    __WEB_BASE_URL__: JSON.stringify(extensionEnv.webBaseUrl),
     'process.env.NODE_ENV': JSON.stringify(watch ? 'development' : 'production'),
   },
   plugins: [

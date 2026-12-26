@@ -27,13 +27,16 @@
 
 ## Time integrity
 
-The extension stores a server/local offset and a monotonic high-water mark. Backward clock shifts never increase remaining time. Forward clock manipulation while fully offline can end local enforcement early; when the device reconnects, the heartbeat reports local/high-water times and the backend records `tamper.clock_rollback_detected` when appropriate. This is explicitly a limitation of consumer extensions. Planned break windows are part of the signed policy and are applied from trusted time, so a changed clock cannot start, extend or skip one, and an edited window fails signature verification.
+The extension stores a server/local offset and a monotonic high-water mark. Backward clock shifts never increase remaining time. Forward clock manipulation while fully offline can advance trusted local time, ending local enforcement or triggering planned breaks early; when the device reconnects, the heartbeat reports local/high-water times and the backend records `tamper.clock_rollback_detected` when appropriate. Planned break windows are part of the signed policy, so editing a window fails signature verification, but forward clock manipulation is an explicit limitation of consumer extensions.
 
 ## Tamper detection
 
-- Heartbeats report enforcement status, installed rule count, policy verification, permission state, and pending events. The dashboard shows the reported status; it never assumes "ok".
+- Heartbeats report enforcement status, installed rule count, policy verification, and pending events. The dashboard shows the reported status; it never assumes "ok".
 - Missing heartbeats leave `last_seen_at` stale, which the UI surfaces.
-- Permission loss, rule installation failure, policy verification failure, and clock rollback are recorded as degraded/tamper signals.
+- The extension re-verifies the signature and derives all session metadata from the signed policy on every load, decision and wake; tampered stored metadata cannot widen enforcement or skip a re-commit. A separate per-session policy-version high-water mark rejects replayed older signed policies.
+- Block pages are web-accessible only for redirects; they refuse to render when framed. There is no self-unlock mechanism: no UI action, runtime message or storage flag can grant access to a blocked page during a session. Feedback from "Wrong call? Tell us" is recorded for future configuration and never changes the active signed policy or navigates to the page. The legacy `overrides` storage key is ignored by the worker and deleted on commit and clear, so old or replayed grants cannot survive into a session.
+- Runtime messages are structurally validated by type (and restricted by sender context), and navigation-state updates and session/break transitions re-check already-open tabs.
+- Some degradation signals (rule installation failure, policy verification failure, and clock rollback via heartbeat) are reported; permission-loss detection is not yet implemented and remains a known gap.
 
 A consumer extension **cannot** prevent: extension removal, extension disabling, browser reset, another profile, another device, or OS-level interference. The product claims friction and detection, not impossible prevention.
 
@@ -49,8 +52,16 @@ A consumer extension **cannot** prevent: extension removal, extension disabling,
 
 - `.env` files are gitignored; `.env.example` contains placeholders only.
 - The signing private key, JWT secret, refresh pepper, and provider API key exist only in backend configuration.
-- `pnpm keys:generate --write` writes the private key only to the backend env and the public key to the extension env.
+- `pnpm keys:generate --write` writes the private key only to the backend env, the public verification key to the extension env, and the public key plus auth secrets to the root env (with restricted file modes where supported).
 - Rotate secrets by issuing new keys/secrets, keeping the previous verification key for a defined window, then removing it.
+
+## Frontend and browser hardening
+
+- The dashboard sends a restrictive Content-Security-Policy, `X-Frame-Options: DENY`, `nosniff`, a referrer policy and a permissions policy, and removes the `X-Powered-By` header.
+- Access and refresh tokens are stored in `localStorage` for the client-rendered dashboard. This is a residual XSS/supply-chain risk; keep CSP strict and consider an HttpOnly refresh cookie for a future release.
+- The extension requires HTTPS for non-local API and dashboard URLs at build and request time, enforces request timeouts, and validates the sign-in and active-session API responses with the shared Zod contracts before use. API responses are otherwise trusted from the configured HTTPS endpoint; TLS is the transport boundary.
+- Runtime messages between extension surfaces are structurally validated, extension-only actions are rejected from page senders, and message handlers verify the extension sender id. The extension build fails fast when the public verification keyring is missing or malformed and cleans its output directory safely.
+- CORS uses exact origins by default; only Chrome extension IDs and explicit subdomain wildcard rules are special-cased. Swagger is not served when `NODE_ENV=production`.
 
 ## Logging
 
@@ -65,7 +76,10 @@ Structured logs with request ids and an explicit field allow-list: method, path,
 
 ## Known residual risks
 
-- Per-process in-memory rate limits and budgets can be multiplied by running many API instances (documented; Redis is intentionally out of MVP scope).
+- Per-process in-memory rate limits and budgets can be multiplied by running many API instances (documented; Redis is intentionally out of MVP scope). Set `TRUST_PROXY_HOPS` only when the API is behind a proxy you control; the default trusts no forwarding headers.
+- The extension content scripts are top-frame only, so AI classification does not inspect iframe content; manual domain/category rules apply to both top-level and sub-frame navigations through DNR rules. Overlay or UI-redressing inside an allowed page remains outside the extension's control.
+- The public health endpoint is rate limited and exposes only database readiness and server time; public deployment health metadata is deliberately minimal.
+- Stored access tokens are not revoked by logout until they expire (default 15 minutes); refresh tokens are revoked.
 - A determined user with local machine access can alter extension storage or uninstall the extension. Verification limits accidental/naive tampering, not a fully compromised client.
 - Provider-side data handling is governed by the chosen LLM provider; only minimal signal data is sent, but legal review is still required before launch.
 - Legal compliance (Ghana Data Protection Act, GDPR where applicable) is **not** certified by this implementation.

@@ -1,5 +1,6 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
 import {
+  INVALID_PAGE_IDENTITY,
   MAX_TEXT_EXTRACT_CHARS,
   MAX_VIDEO_DESCRIPTION_CHARS,
   normalizePageIdentity,
@@ -52,7 +53,10 @@ export class ClassifierService {
   async classify(userId: string, input: ClassifyRequest): Promise<ClassifyResponse> {
     const startedAt = Date.now();
     const { session, policy } = await this.sessions.assertActive(userId, input.sessionId, input.deviceId);
-    const pageIdentity = input.pageIdentity ?? normalizePageIdentity(input.signal.url);
+    // Always derive the identity from the URL on the server. A client-supplied
+    // identity could otherwise poison the shared goal cache for another page.
+    const pageIdentity = normalizePageIdentity(input.signal.url);
+    const hasStableIdentity = pageIdentity !== INVALID_PAGE_IDENTITY;
     const host = hostnameFromUrl(input.signal.url) ?? '';
 
     // Tier 1: deterministic rules. Essential pages, manual blocks and session
@@ -90,7 +94,8 @@ export class ClassifierService {
     }
 
     // Tier 2: goal-scoped cache. Activity sessions skip shared DB cache to avoid cross-session reuse.
-    const cacheGoalId = !policy.activity && policy.goal.id !== policy.sessionId ? policy.goal.id : null;
+    const cacheGoalId =
+      hasStableIdentity && !policy.activity && policy.goal.id !== policy.sessionId ? policy.goal.id : null;
     const cached = cacheGoalId ? await this.repo.getCache(cacheGoalId, pageIdentity, new Date()) : undefined;
     if (cached) {
       return {

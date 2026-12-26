@@ -1,7 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import type { SessionHistoryResponse } from '@focusguard/contracts';
+import { sessionPath } from '@/lib/active-session';
 import { apiRequest } from '@/lib/api';
 import { statusLabel, statusTone, strictnessLabel } from '@/lib/labels';
 import { useRequireAuth, AuthLoading } from '@/lib/require-auth';
@@ -77,7 +79,9 @@ export default function HistoryPage() {
             <tbody>
               {data.items.map((item) => (
                 <tr key={item.id}>
-                  <td style={{ textAlign: 'left' }}>{item.goalTitle}</td>
+                  <td style={{ textAlign: 'left' }}>
+                    <Link href={sessionPath(item.id)}>{item.goalTitle}</Link>
+                  </td>
                   <td>{item.startedAt ? new Date(item.startedAt).toLocaleDateString() : '—'}</td>
                   <td>{item.durationMinutes}m</td>
                   <td>{strictnessLabel(item.strictness)}</td>

@@ -34,6 +34,7 @@ export class OpenAiClassifierProvider implements ClassifierProvider {
     const response = await fetch(`${this.config.CLASSIFIER_BASE_URL.replace(/\/$/, '')}/chat/completions`, {
       method: 'POST',
       signal,
+      redirect: 'error',
       headers: {
         'content-type': 'application/json',
         authorization: `Bearer ${this.config.CLASSIFIER_API_KEY}`,

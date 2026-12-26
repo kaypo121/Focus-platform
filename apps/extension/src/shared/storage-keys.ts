@@ -21,7 +21,10 @@ export const STORAGE_KEYS = {
   eventQueue: 'eventQueue',
   /** Local classification cache (pageIdentity -> cached decision). */
   classificationCache: 'classificationCache',
-  /** Local override grants for AI blocks in the active session. */
+  /**
+   * Legacy self-override grants. No longer honoured by any code path; kept in
+   * the key list only so session transitions can delete leftover values.
+   */
   overrides: 'overrides',
   /** Persisted emergency release once verified. */
   emergencyRelease: 'emergencyRelease',
@@ -37,6 +40,8 @@ export const STORAGE_KEYS = {
   breakState: 'breakState',
   /** Sites already asked about ("is this part of your goal?") in the active session. */
   uncertainAsked: 'uncertainAsked',
+  /** Highest verified policy version per session, kept outside the mutable session record. */
+  policyHighWater: 'policyHighWater',
 } as const;
 
 export type StorageKey = (typeof STORAGE_KEYS)[keyof typeof STORAGE_KEYS];

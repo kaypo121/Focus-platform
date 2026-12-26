@@ -1,36 +1,57 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { breakPlanLabel, type FocusSession, type SessionSummary } from '@focusguard/contracts';
+import {
+  breakPlanLabel,
+  type FocusSession,
+  type SessionSummary,
+  type TaskCompletionResponse,
+} from '@focusguard/contracts';
 import { statusLabel, statusTone, strictnessLabel } from '@/lib/labels';
 import { COMPLETION_MODE_LABELS } from '@focusguard/contracts';
 import { apiRequest } from '@/lib/api';
+import {
+  breakPhase,
+  breakScheduleForSession,
+  canReportTaskCompletion,
+  isSessionId,
+  taskCompletionView,
+} from '@/lib/active-session';
 import { useRequireAuth, AuthLoading } from '@/lib/require-auth';
 import { Countdown } from '@/components/countdown';
 
 /**
- * Session detail / completion summary.
+ * Session detail / active session page.
  *
  * Reads the server-authoritative session and its event-derived summary. The
- * countdown is derived from the committed end time, and the page re-checks the
- * server so a session that has just elapsed shows as completed.
+ * countdown, planned breaks and task-completion state all come back from the
+ * persisted session row, so navigating away, refreshing or returning later
+ * shows the same session instead of starting over. The page never creates or
+ * starts a session on mount; it only re-reads and refreshes the original one.
  */
 export default function SessionPage() {
   const authed = useRequireAuth();
   const params = useParams<{ id: string }>();
-  const sessionId = params.id;
+  const sessionId = isSessionId(params.id) ? params.id : null;
 
   const [session, setSession] = useState<FocusSession | null>(null);
   const [summary, setSummary] = useState<SessionSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [taskBusy, setTaskBusy] = useState(false);
-  const [taskMessage, setTaskMessage] = useState('');
+  const [taskFeedback, setTaskFeedback] = useState('');
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const taskRequestRef = useRef(false);
+  const expiryCheckRef = useRef<string | null>(null);
 
   const load = useCallback(async () => {
-    if (!sessionId) return;
+    if (!sessionId) {
+      setError('This session id is not valid.');
+      setLoading(false);
+      return;
+    }
     setError('');
     try {
       const [s, sum] = await Promise.all([
@@ -38,6 +59,7 @@ export default function SessionPage() {
         apiRequest<SessionSummary>(`/sessions/${sessionId}/summary`),
       ]);
       setSession(s);
+      if (!s.taskCompletedAt) setTaskFeedback('');
       setSummary(sum);
     } catch (err) {
       setError((err as Error).message);
@@ -47,11 +69,47 @@ export default function SessionPage() {
   }, [sessionId]);
 
   useEffect(() => {
+    setSession(null);
+    setSummary(null);
+    setTaskFeedback('');
+    setLoading(true);
+    setError('');
+    expiryCheckRef.current = null;
+  }, [sessionId]);
+
+  useEffect(() => {
     if (!authed) return;
     void load();
     const id = window.setInterval(() => void load(), 20_000);
     return () => window.clearInterval(id);
   }, [authed, load]);
+
+  useEffect(() => {
+    if (!authed) return;
+    const tick = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(tick);
+  }, [authed]);
+
+  // Ask the server to finalize the session right after its committed end time
+  // passes, rather than waiting for the next poll. The server still decides
+  // whether it has actually elapsed.
+  useEffect(() => {
+    if (!authed || !session || session.status !== 'active' || !session.scheduledEndAt) return;
+    const endMs = Date.parse(session.scheduledEndAt);
+    if (!Number.isFinite(endMs)) return;
+    const delay = endMs - Date.now();
+    if (delay <= 0) {
+      const key = `${session.id}:${session.scheduledEndAt}`;
+      if (expiryCheckRef.current !== key) {
+        expiryCheckRef.current = key;
+        void load();
+      }
+      return;
+    }
+    if (delay > 2_147_483_647) return;
+    const timer = window.setTimeout(() => void load(), delay + 500);
+    return () => window.clearTimeout(timer);
+  }, [authed, session, load]);
 
   if (!authed) return <AuthLoading />;
 
@@ -80,21 +138,28 @@ export default function SessionPage() {
 
   const active = session.status === 'active';
   const taskMode = session.completionMode === 'task_completion' || session.completionMode === 'combined';
+  const taskView = taskCompletionView(session, { busy: taskBusy, feedback: taskFeedback });
+  const schedule = breakScheduleForSession(session, nowMs);
 
   async function reportTaskDone(): Promise<void> {
-    if (!session?.deviceId) return;
+    if (!sessionId || !session || taskRequestRef.current || !canReportTaskCompletion(session, taskBusy)) return;
+    taskRequestRef.current = true;
     setTaskBusy(true);
     setError('');
     try {
-      const result = await apiRequest<{ completed: boolean; message: string }>(`/sessions/${sessionId}/task-completion`, {
+      const result = await apiRequest<TaskCompletionResponse>(`/sessions/${sessionId}/task-completion`, {
         method: 'POST',
         body: { deviceId: session.deviceId },
       });
-      setTaskMessage(result.message);
+      setTaskFeedback(result.message);
+      // Apply the server row immediately so a repeated or remounted view sees
+      // taskCompletedAt and cannot submit the report again.
+      setSession(result.session);
       if (result.completed) await load();
     } catch (err) {
       setError((err as Error).message);
     } finally {
+      taskRequestRef.current = false;
       setTaskBusy(false);
     }
   }
@@ -130,17 +195,60 @@ export default function SessionPage() {
           <p className="hint">
             Enforcement runs in the browser extension. Keep it enabled for protection to continue.
           </p>
+
           {taskMode && (
             <div className="mt">
-              <button className="button primary" type="button" onClick={() => void reportTaskDone()} disabled={taskBusy || !session.deviceId}>
-                {taskBusy ? 'Reporting...' : 'Report objective done'}
+              <button
+                className="button primary"
+                type="button"
+                onClick={() => void reportTaskDone()}
+                disabled={taskBusy || !taskView.canReport}
+              >
+                {taskView.buttonLabel}
               </button>
               <p className="hint small">
                 {session.completionMode === 'combined'
                   ? 'This session ends once at least half the committed time is served AND you report the objective done.'
                   : 'This session ends as soon as you report the objective done.'}
               </p>
-              {taskMessage && <p className="success-text">{taskMessage}</p>}
+              {taskView.message && <p className="success-text">{taskView.message}</p>}
+              {taskView.reportedAt && (
+                <p className="hint small">Objective recorded {new Date(taskView.reportedAt).toLocaleTimeString()}.</p>
+              )}
+            </div>
+          )}
+
+          {session.breakPlan && (
+            <div className="mt">
+              <p className="label faint small">Planned breaks</p>
+              {schedule.activeBreak ? (
+                <p className="success-text">
+                  Break in progress until {new Date(schedule.activeBreak.endAt).toLocaleTimeString()}. Blocked sites are open.
+                </p>
+              ) : schedule.nextBreak ? (
+                <p className="hint small">
+                  Next break {new Date(schedule.nextBreak.startAt).toLocaleTimeString()}–{new Date(schedule.nextBreak.endAt).toLocaleTimeString()}.
+                </p>
+              ) : (
+                <p className="hint small">No further breaks are planned for this session.</p>
+              )}
+              {schedule.breaks.length > 0 && (
+                <ul className="list">
+                  {schedule.breaks.map((window, index) => {
+                    const phase = breakPhase(window, nowMs);
+                    return (
+                      <li key={`${window.startAt}-${window.endAt}`}>
+                        <span className="small">
+                          Break {index + 1}: {new Date(window.startAt).toLocaleTimeString()}–{new Date(window.endAt).toLocaleTimeString()}
+                        </span>
+                        <span className={`pill ${phase === 'active' ? 'ok' : phase === 'upcoming' ? 'warn' : ''}`}>
+                          {phase === 'active' ? 'Now' : phase === 'completed' ? 'Done' : 'Upcoming'}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
             </div>
           )}
         </div>
@@ -196,6 +304,12 @@ export default function SessionPage() {
             <p className="label faint small">Ended by</p>
             <p className="small">{session.completedReason ?? 'In progress'}</p>
           </div>
+          {session.taskCompletedAt && (
+            <div>
+              <p className="label faint small">Objective reported</p>
+              <p className="small">{new Date(session.taskCompletedAt).toLocaleString()}</p>
+            </div>
+          )}
         </div>
       </div>
 

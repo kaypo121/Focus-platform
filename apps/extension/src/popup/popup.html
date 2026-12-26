@@ -36,7 +36,7 @@
           </div>
         </form>
         <p id="signInMsg" class="muted"></p>
-        <a id="openDashboard" class="button ghost" href="http://localhost:3000/login" target="_blank" rel="noopener">Open dashboard</a>
+        <a id="openDashboard" class="button ghost" href="#" target="_blank" rel="noopener">Open dashboard</a>
       </section>
 
       <!-- Active session view -->
@@ -114,6 +114,10 @@
 
         <p id="restrictionLabel" class="field-label">Restrictions</p>
         <div id="restrictionList" class="chips" role="group" aria-labelledby="restrictionLabel"></div>
+
+        <label for="learningResources">Learning resources (optional)</label>
+        <textarea id="learningResources" rows="2" placeholder="khanacademy.org or a specific page link"></textarea>
+        <p class="hint">One site or page link per line. Add a full page link to allow only that page on a shared platform. Manual blocks always win.</p>
 
         <p id="strictWarning" class="warning" hidden>
           Strict holds you to it: no pausing, shortening or editing. In an emergency you can still stop, after a reason and a short wait.

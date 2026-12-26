@@ -6,7 +6,7 @@ import { loadTimeState, trustedNow } from '../shared/time';
 import { refreshBadge } from './badge';
 import { currentEnforcementSnapshot, setEnforcementSnapshot } from './heartbeat';
 import { clearAllRules, installRules } from './rules';
-import { loadActiveSession } from './session-store';
+import { loadActiveSession, recheckOpenTabs } from './session-store';
 
 /**
  * Planned breaks (ADR-0015).
@@ -84,6 +84,8 @@ export async function applyBreakState(): Promise<void> {
     const snapshot = await currentEnforcementSnapshot();
     await setEnforcementSnapshot({ ...snapshot, rulesInstalled, updatedAt: new Date().toISOString() });
     await notify('focusguard-break-over', 'Break over', `Back to ${session.goalTitle}. Blocking is on again.`);
+    // Pages opened during the break are already loaded; ask content scripts to re-check.
+    void recheckOpenTabs();
   }
 
   await setItem(STORAGE_KEYS.breakState, { sessionId: session.sessionId, onBreak: current !== null } satisfies BreakFlag);

@@ -9,8 +9,15 @@ import { resolve } from 'node:path';
  * and committed to the repository so deployments are reproducible.
  */
 async function main(): Promise<void> {
-  const config = loadConfig();
-  const client = postgres(config.DATABASE_URL, { max: 1, prepare: false });
+  // loadConfig() also loads .env files and validates the base environment.
+  loadConfig();
+  const migrationUrl = process.env.MIGRATION_DATABASE_URL?.trim();
+  if (!migrationUrl) {
+    throw new Error(
+      'MIGRATION_DATABASE_URL is required for migrations (use the owning/admin role, not the application role).',
+    );
+  }
+  const client = postgres(migrationUrl, { max: 1, prepare: false });
   try {
     const db = drizzle(client);
     const folder = resolve(__dirname, '../../drizzle');

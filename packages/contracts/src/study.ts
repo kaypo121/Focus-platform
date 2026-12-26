@@ -5,9 +5,11 @@ import { breakPlanSchema } from './breaks';
 import {
   COMPLETION_MODES,
   COMPLETION_MODE_LABELS,
+  learningResourceSchema,
   sessionRestrictionSchema,
   sessionSchema,
   type CompletionMode,
+  type LearningResource,
   type SessionRestriction,
 } from './sessions';
 
@@ -24,8 +26,10 @@ import {
 export {
   COMPLETION_MODES,
   COMPLETION_MODE_LABELS,
+  learningResourceSchema,
   sessionRestrictionSchema,
   type CompletionMode,
+  type LearningResource,
   type SessionRestriction,
 };
 
@@ -110,10 +114,23 @@ export const studyMilestoneSchema = z
   .strict();
 export type StudyMilestone = z.infer<typeof studyMilestoneSchema>;
 
+const studyResourceUrlSchema = z
+  .string()
+  .trim()
+  .max(2048)
+  .refine((value) => {
+    try {
+      const url = new URL(value);
+      return url.protocol === 'https:' || url.protocol === 'http:';
+    } catch {
+      return false;
+    }
+  }, 'Resource URL must be an http:// or https:// URL');
+
 export const studyResourceSchema = z
   .object({
     title: z.string().trim().min(1).max(160),
-    url: z.string().trim().max(2048).nullable(),
+    url: studyResourceUrlSchema.nullable(),
     kind: z.enum(['article', 'video', 'documentation', 'practice', 'reference', 'other']),
   })
   .strict();
@@ -209,6 +226,8 @@ export const prepareStudySessionRequestSchema = z
     restrictionIds: z.array(z.string().uuid()).max(100).optional().default([]),
     /** AI-recommended restrictions the user chose to apply to this session. */
     extraRestrictions: z.array(sessionRestrictionSchema).max(50).optional().default([]),
+    /** Explicit learning resources allowed for this session (never overrides manual blocks). */
+    learningResources: z.array(learningResourceSchema).max(50).optional().default([]),
     /** Breaks chosen before the commitment (ADR-0015). */
     breakPlan: breakPlanSchema.nullish(),
     deviceId: z.string().uuid(),
@@ -216,14 +235,14 @@ export const prepareStudySessionRequestSchema = z
   .superRefine((value, ctx) => {
     if (!value.objectiveId && !value.understanding) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         message: 'Provide a saved objective or an inline study understanding.',
         path: ['understanding'],
       });
     }
     if (value.completionMode !== 'fixed_duration' && !value.maxDurationMinutes) {
       ctx.addIssue({
-        code: z.ZodIssueCode.custom,
+        code: 'custom',
         message: 'A maximum duration is required for task-completion modes.',
         path: ['maxDurationMinutes'],
       });
@@ -236,6 +255,9 @@ export const prepareStudySessionResponseSchema = z.object({
   understanding: studyUnderstandingSchema.nullable(),
   strategy: studyStrategySchema.nullable(),
   appliedRestrictions: z.array(sessionRestrictionSchema),
+  learningResources: z
+    .array(z.object({ kind: z.enum(['domain', 'page']), value: z.string(), label: z.string() }))
+    .default([]),
   warnings: z.array(z.string()),
   serverTime: z.string(),
 });
@@ -243,7 +265,7 @@ export type PrepareStudySessionResponse = z.infer<typeof prepareStudySessionResp
 
 export const commitStudySessionResponseSchema = z.object({
   session: sessionSchema,
-  policy: z.record(z.unknown()),
+  policy: z.record(z.string(), z.unknown()),
   signature: z.string(),
   keyId: z.string(),
   serverTime: z.string(),
