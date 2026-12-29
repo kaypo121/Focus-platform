@@ -76,17 +76,17 @@ async function askWorker<T>(message: unknown): Promise<T> {
   }
 }
 
-async function main(): Promise<void> {
+async function evaluatePage(): Promise<boolean> {
   // Only act on top-level http(s) documents.
-  if (location.protocol !== 'http:' && location.protocol !== 'https:') return;
+  if (location.protocol !== 'http:' && location.protocol !== 'https:') return false;
 
   let view: { activeSessionId: string | null } | undefined;
   try {
     view = await askWorker<{ activeSessionId: string | null }>({ type: 'getEnforcementView' });
   } catch {
-    return;
+    return false;
   }
-  if (!view?.activeSessionId) return;
+  if (!view?.activeSessionId) return false;
 
   // A search destination can expose a placeholder title at document_idle and
   // fill in real metadata a moment later. Re-read briefly so the classifier is
@@ -96,15 +96,41 @@ async function main(): Promise<void> {
   try {
     result = await askWorker<ClassifyPageResult>({ type: 'classifyPage', signals });
   } catch {
-    return; // uncertainty -> allow
+    return false; // uncertainty -> allow
   }
   if (result?.block) {
     // AI block: redirect to the block page with its stored context id. Manual
     // blocks never reach here (DNR handles them in the network stack).
     const id = result.contextId ?? '';
     location.replace(chrome.runtime.getURL(`block/block.html?id=${encodeURIComponent(id)}`));
-  } else if (result?.ask) {
+    return true;
+  }
+  if (result?.ask) {
     showAsk(result.ask);
+  }
+  return false;
+}
+
+let evaluating = false;
+let pendingRun = false;
+
+async function main(): Promise<void> {
+  if (evaluating) {
+    // Coalesce duplicate triggers (tab-loaded reconcile, recheck message, SPA
+    // hooks) into one re-run instead of classifying the same page concurrently.
+    pendingRun = true;
+    return;
+  }
+  evaluating = true;
+  let leaving = false;
+  try {
+    leaving = await evaluatePage();
+  } finally {
+    evaluating = false;
+    if (pendingRun) {
+      pendingRun = false;
+      if (!leaving) void main();
+    }
   }
 }
 
@@ -228,6 +254,13 @@ const onNavigate = (): void => {
   void main();
 };
 window.addEventListener('popstate', onNavigate);
+// Back/forward navigation can restore a page from the bfcache without re-running
+// this script. Re-evaluate the restored document against the current session.
+window.addEventListener('pageshow', (event) => {
+  if (!event.persisted) return;
+  lastHref = location.href;
+  void main();
+});
 const originalPushState = history.pushState;
 history.pushState = function (...args: Parameters<History['pushState']>) {
   originalPushState.apply(this, args);

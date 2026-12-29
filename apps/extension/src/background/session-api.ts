@@ -1,5 +1,6 @@
 import type {
   BreakPlan,
+  EnforcementStatus,
   StartSessionResponse,
   PrepareSessionResponse,
   EmergencyExitResponse,
@@ -46,5 +47,15 @@ export function emergencyExit(
     method: 'POST',
     body: input,
     idempotencyKey: crypto.randomUUID(),
+  });
+}
+
+export function acknowledgeSessionDevice(
+  sessionId: string,
+  input: { deviceId: string; policyVersion: number; enforcementStatus: EnforcementStatus },
+): Promise<unknown> {
+  return apiRequest(`/sessions/${sessionId}/ack`, {
+    method: 'POST',
+    body: input,
   });
 }

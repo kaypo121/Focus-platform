@@ -139,3 +139,9 @@ export async function installedRuleCount(): Promise<number> {
   const rules = await chrome.declarativeNetRequest.getDynamicRules();
   return rules.length;
 }
+
+/** Returns the ids of the dynamic rules currently installed. */
+export async function installedRuleIds(): Promise<number[]> {
+  const rules = await chrome.declarativeNetRequest.getDynamicRules();
+  return rules.map((rule) => rule.id);
+}

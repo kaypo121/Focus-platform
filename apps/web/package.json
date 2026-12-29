@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "next lint",
-    "test": "node --test src/lib/study-draft.test.ts src/lib/active-session.test.ts",
+    "test": "node --test src/lib/study-draft.test.ts src/lib/session-draft.test.ts src/lib/active-session.test.ts src/lib/labels.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

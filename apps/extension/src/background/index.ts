@@ -4,7 +4,7 @@ import type { AuthResponse, BreakPlan, Device } from '@focusguard/contracts';
 import { activeBreak, nextBreakBoundary } from '@focusguard/policy-schema';
 import { CONFIG } from '../shared/config';
 import { apiRequest, clearAuth, isAuthenticated, setAuth, ApiError } from '../shared/api';
-import { getItem, setItem } from '../shared/storage';
+import { setItem } from '../shared/storage';
 import { STORAGE_KEYS } from '../shared/storage-keys';
 import type { ActiveSession, EnforcementSnapshot, QueuedEvent } from '../shared/types';
 import type {
@@ -27,15 +27,26 @@ import {
   saveActiveSession,
   clearActiveSession,
   clearAllRules,
+  reconcileOpenTabs,
+  reconcileTab,
+  forgetReloadGuard,
 } from './session-store';
-import { installRules, installedRuleCount } from './rules';
 import { enqueueEvent, flushEvents, pendingEventCount, safeFlushEvents } from './event-queue';
 import { classifyPage } from './classifier-client';
-import { sendHeartbeat, currentEnforcementSnapshot, setEnforcementSnapshot } from './heartbeat';
+import { sendHeartbeat, requestHeartbeat, currentEnforcementSnapshot, setEnforcementSnapshot } from './heartbeat';
 import { prepareSession, startSession, completeSession, emergencyExit } from './session-api';
 import { storeBlockContext, loadBlockContext } from '../shared/block-context';
 import { claimAsk, countSetAside, dismissFinished, loadLastFinished, recordFinish } from './finish';
 import { applyBreakState } from './breaks';
+import {
+  forgetNavigation,
+  isBlockPageUrl,
+  isExtensionUrl,
+  isHttpUrl,
+  rememberNavigation,
+  takeNavigation,
+} from './navigation';
+import { logEnforcement, readDiagnostics } from './diagnostics';
 
 /**
  * FocusGuard service worker.
@@ -50,33 +61,6 @@ import { applyBreakState } from './breaks';
  * DNR handles manual domain/category blocks in the network stack; this worker
  * handles goal-aware AI decisions for everything else.
  */
-
-const BLOCK_PAGE = chrome.runtime.getURL('block/block.html');
-const MANUAL_BLOCK_PAGE = `${BLOCK_PAGE}?reason=manual_block`;
-
-// In-memory capture of the original URL per tab before a DNR redirect, mirrored
-// to storage so the block page can recover it after the redirect.
-type PendingNav = Record<string, { url: string; at: number }>;
-const NAV_KEY = 'pendingNavigations';
-
-async function rememberNavigation(tabId: number, url: string): Promise<void> {
-  const nav = await getItem<PendingNav>(NAV_KEY, {});
-  nav[String(tabId)] = { url, at: Date.now() };
-  // Prune old entries.
-  for (const [key, value] of Object.entries(nav)) {
-    if (Date.now() - value.at > 5 * 60_000) delete nav[key];
-  }
-  await setItem(NAV_KEY, nav);
-}
-
-async function takeNavigation(tabId: number): Promise<string | null> {
-  const nav = await getItem<PendingNav>(NAV_KEY, {});
-  const entry = nav[String(tabId)];
-  if (!entry) return null;
-  delete nav[String(tabId)];
-  await setItem(NAV_KEY, nav);
-  return entry.url;
-}
 
 async function recordEvent(event: Omit<QueuedEvent, 'id' | 'occurredAt'> & Partial<Pick<QueuedEvent, 'id' | 'occurredAt'>>): Promise<void> {
   await enqueueEvent({
@@ -142,6 +126,7 @@ async function completeActiveSession(session: ActiveSession, reason: 'elapsed' |
     updatedAt: new Date().toISOString(),
   });
   await chrome.alarms.clear(CONFIG.sessionEndAlarm);
+  await applyBreakState();
   if (auth) {
     try {
       await completeSession(session.sessionId, session.deviceId, new Date().toISOString());
@@ -155,7 +140,10 @@ async function completeActiveSession(session: ActiveSession, reason: 'elapsed' |
       type: 'session_completed',
       payload: { strictness: session.strictness },
     });
+    await sendHeartbeat('session_completed');
+    await safeFlushEvents();
   }
+  logEnforcement('session completed', { sessionId: session.sessionId, reason });
 }
 
 // ---------------------------------------------------------------------------
@@ -365,6 +353,12 @@ async function handleSignIn(input: { email: string; password: string }): Promise
     throw error;
   }
 
+  // Pick up any session already started from the dashboard, then report this
+  // device's health immediately so the dashboard is not left at "unknown/never".
+  await adoptServerSession({ force: true });
+  await sendHeartbeat('sign_in');
+  logEnforcement('signed in and registered', { deviceId, userId: authResponse.user.id });
+
   return { email: authResponse.user.email };
 }
 
@@ -392,7 +386,13 @@ async function buildEnforcementView(reconcile = true): Promise<EnforcementView> 
   }
 
   // Settle rules, badge and the next break alarm before reporting state, so the popup never shows a stale break.
-  if (session) await applyBreakState();
+  await applyBreakState();
+
+  if (auth && reconcile) {
+    // Keep the device's last-seen and enforcement status fresh after the
+    // reconciliation, while avoiding a heartbeat per block-page poll.
+    await requestHeartbeat('enforcement_view', 5_000);
+  }
 
   const snapshot = await currentEnforcementSnapshot();
   const { now } = await trustedNow();
@@ -403,11 +403,6 @@ async function buildEnforcementView(reconcile = true): Promise<EnforcementView> 
 
   let status = snapshot.status;
   let reason = snapshot.reason;
-  // Reflect a verified active policy as ok so the popup does not stay "Unknown"
-  // after a successful session start/adoption when no heartbeat has run yet.
-  if (session && snapshot.policyVerified && status === 'unknown') {
-    status = 'ok';
-  }
   if (!session && !auth) {
     status = 'unknown';
     reason = undefined;
@@ -482,6 +477,7 @@ async function handleStartSession(input: {
     type: 'session_started',
     payload: { strictness: input.strictness, durationMinutes: input.durationMinutes, goalId: input.goalId },
   });
+  await sendHeartbeat('session_started');
 
   return { sessionId: started.session.id, scheduledEndAt: active?.scheduledEndAt ?? null };
 }
@@ -530,7 +526,17 @@ async function handleEmergencyExit(input: { reasonCategory: string; reason: stri
   await clearActiveSession();
   await recordFinish(session, (await trustedNow()).now.getTime(), true);
   await chrome.alarms.clear(CONFIG.sessionEndAlarm);
-  await updateEnforcementStatus({ status: 'ok', rulesInstalled: 0, policyVerified: false, activeSessionId: null });
+  await updateEnforcementStatus({
+    status: 'ok',
+    reason: undefined,
+    rulesInstalled: 0,
+    policyVerified: false,
+    activeSessionId: null,
+  });
+  logEnforcement('emergency exit released', { sessionId: session.sessionId });
+
+  await applyBreakState();
+  await sendHeartbeat('emergency_exit');
 
   await recordEvent({
     sessionId: session.sessionId,
@@ -538,6 +544,7 @@ async function handleEmergencyExit(input: { reasonCategory: string; reason: stri
     type: 'emergency_exit',
     payload: { emergencyReasonCategory: input.reasonCategory, note: 'released' },
   });
+  await safeFlushEvents();
 
   return { status: 'released' };
 }
@@ -611,6 +618,7 @@ async function dispatch(request: WorkerRequest, sender: chrome.runtime.MessageSe
         authenticated: Boolean(auth),
         email: auth?.email ?? null,
         lastFinished: await loadLastFinished(),
+        diagnostics: await readDiagnostics(),
       };
       return state;
     }
@@ -637,7 +645,7 @@ async function dispatch(request: WorkerRequest, sender: chrome.runtime.MessageSe
     case 'flushEvents':
       return { accepted: await flushEvents() };
     case 'heartbeat':
-      await sendHeartbeat();
+      await sendHeartbeat('manual_request');
       return { ok: true };
     case 'getBlockContext': {
       const tabId = sender.tab?.id;
@@ -712,24 +720,57 @@ chrome.alarms.onAlarm.addListener(async (alarm) => {
   } else if (alarm.name === CONFIG.breakAlarm) {
     await applyBreakState();
   } else if (alarm.name === CONFIG.maintenanceAlarm) {
-    await restoreEnforcement();
+    // Pick up web-started or web-ended sessions, then repair local enforcement.
+    await adoptServerSession();
+    await restoreEnforcement({ reconcile: false, reason: 'maintenance' });
     // Re-check the trusted end time every minute. This both reschedules the end
     // alarm after a clock change and completes the session even if the one-shot
     // alarm was lost or the clock was moved backwards.
     const session = await loadActiveSession();
     if (session) await handleSessionEnd();
     await applyBreakState();
-    await sendHeartbeat();
+    await reconcileOpenTabs({ reason: 'maintenance', manualOnly: true });
+    await sendHeartbeat('maintenance');
     await safeFlushEvents();
+  }
+});
+
+async function reconcileAfterServerCheck(tabId: number, options: { url?: string; reason: string; reloadMissing?: boolean }): Promise<void> {
+  const adopted = await adoptServerSession();
+  if (adopted) return; // commitSignedPolicy already reconciled every open tab
+  await reconcileTab(tabId, options);
+}
+
+chrome.tabs.onActivated.addListener(({ tabId }) => {
+  void reconcileAfterServerCheck(tabId, { reason: 'tab_activated', reloadMissing: true }).catch((error) => {
+    logEnforcement('tab activation reconcile failed', { tabId, error: (error as Error).message });
+  });
+});
+
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  if (changeInfo.url) {
+    forgetReloadGuard(tabId);
+  }
+  const url = changeInfo.url ?? tab.url;
+  if (changeInfo.status === 'complete' && isHttpUrl(url) && !isBlockPageUrl(url) && !isExtensionUrl(url)) {
+    void reconcileAfterServerCheck(tabId, {
+      url,
+      reason: 'tab_loaded',
+      reloadMissing: true,
+    }).catch((error) => {
+      logEnforcement('tab load reconcile failed', { tabId, error: (error as Error).message });
+    });
   }
 });
 
 chrome.webNavigation.onBeforeNavigate.addListener(
   (details) => {
     if (details.frameId !== 0) return;
-    if (details.url.startsWith('http://') || details.url.startsWith('https://')) {
-      void rememberNavigation(details.tabId, details.url);
-    }
+    if (!isHttpUrl(details.url) || isBlockPageUrl(details.url) || isExtensionUrl(details.url)) return;
+    forgetReloadGuard(details.tabId);
+    void rememberNavigation(details.tabId, details.url);
+    // A web-started session must be discovered even when no dashboard is open.
+    void adoptServerSession();
   },
   { url: [{ urlMatches: '^https?://.*' }] },
 );
@@ -740,49 +781,60 @@ chrome.webNavigation.onBeforeNavigate.addListener(
 chrome.webNavigation.onHistoryStateUpdated.addListener(
   (details) => {
     if (details.frameId !== 0) return;
-    if (!details.url.startsWith('http://') && !details.url.startsWith('https://')) return;
+    if (!isHttpUrl(details.url) || isBlockPageUrl(details.url) || isExtensionUrl(details.url)) return;
+    forgetReloadGuard(details.tabId);
     void rememberNavigation(details.tabId, details.url);
-    void chrome.tabs.sendMessage(details.tabId, { type: 'recheck' }).catch(() => undefined);
+    void reconcileAfterServerCheck(details.tabId, {
+      url: details.url,
+      reason: 'history_state_updated',
+    }).catch((error) => {
+      logEnforcement('history state reconcile failed', { tabId: details.tabId, error: (error as Error).message });
+    });
   },
   { url: [{ urlMatches: '^https?://.*' }] },
 );
 
 chrome.tabs.onRemoved.addListener(async (tabId) => {
-  const nav = await getItem<PendingNav>(NAV_KEY, {});
-  if (nav[String(tabId)]) {
-    delete nav[String(tabId)];
-    await setItem(NAV_KEY, nav);
-  }
+  forgetReloadGuard(tabId);
+  await forgetNavigation(tabId);
 });
 
-chrome.runtime.onInstalled.addListener(async (details) => {
+chrome.runtime.onInstalled.addListener(async () => {
   await ensureMaintenanceAlarm();
-  await restoreEnforcement();
-  if (details.reason === 'install' || details.reason === 'update') {
-    // Reinstall rules and report degraded status honestly if anything is off.
-    const result = await restoreEnforcement();
-    if (result.degraded) {
-      await updateEnforcementStatus({ status: 'degraded', reason: result.degraded });
-    }
+  // Reinstall rules and reconcile open tabs; restoreEnforcement records any
+  // degraded coverage honestly in the snapshot.
+  await adoptServerSession({ force: true });
+  const result = await restoreEnforcement({ reason: 'on_installed' });
+  if (result.degraded) {
+    await updateEnforcementStatus({ status: 'degraded', reason: result.degraded });
   }
+  await sendHeartbeat('installed');
 });
 
 chrome.runtime.onStartup.addListener(async () => {
   await ensureMaintenanceAlarm();
-  await restoreEnforcement();
+  await adoptServerSession({ force: true });
+  await restoreEnforcement({ reason: 'startup' });
   const session = await loadActiveSession();
   if (session) await scheduleSessionEnd(session);
   await applyBreakState();
-  await sendHeartbeat();
+  await sendHeartbeat('startup');
   await safeFlushEvents();
 });
 
 // Top-level: on every worker wake, attempt to restore enforcement and reconcile.
 void (async () => {
   await ensureMaintenanceAlarm();
-  await restoreEnforcement();
+  await adoptServerSession();
+  await restoreEnforcement({ reconcile: false, reason: 'worker_wake' });
   const session = await loadActiveSession();
   if (session) await scheduleSessionEnd(session);
   await applyBreakState();
+  if (session) {
+    // Rules are restored above. Close any already-open manually restricted tab
+    // without re-classifying every other page on each worker start.
+    await reconcileOpenTabs({ reason: 'worker_wake', manualOnly: true });
+  }
+  await requestHeartbeat('worker_wake', 10_000);
 })();
 

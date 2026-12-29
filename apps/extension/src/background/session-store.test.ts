@@ -15,6 +15,7 @@ let fake: ReturnType<typeof makeChrome>;
 let adoptServerSession: typeof import('./session-store').adoptServerSession;
 let clearActiveSession: typeof import('./session-store').clearActiveSession;
 let loadActiveSession: typeof import('./session-store').loadActiveSession;
+let reconcileOpenTabs: typeof import('./session-store').reconcileOpenTabs;
 let fetchCalls: number;
 let serverPolicy: ReturnType<typeof buildTestPolicy>;
 let serverSignature: string;
@@ -72,7 +73,7 @@ beforeAll(async () => {
       return new Response(JSON.stringify(body), { status: 200 });
     }),
   );
-  ({ adoptServerSession, clearActiveSession, loadActiveSession } = await import('./session-store'));
+  ({ adoptServerSession, clearActiveSession, loadActiveSession, reconcileOpenTabs } = await import('./session-store'));
 });
 
 afterAll(() => {
@@ -84,6 +85,7 @@ beforeEach(() => {
   fake.storage.clear();
   fake.rules.length = 0;
   fake.updates.length = 0;
+  fake.resetTabs();
   fetchCalls = 0;
   fake.storage.set('auth', {
     userId: TEST_USER_ID,
@@ -221,5 +223,64 @@ describe('adoptServerSession', () => {
 
     expect(await adoptServerSession({ force: true })).toBe(false);
     expect(fake.storage.get('activeSession')).toBe(stored);
+  });
+});
+
+describe('open tab reconciliation and diagnostics', () => {
+  it('redirects already-open manually restricted tabs as soon as the policy commits', async () => {
+    const restrictedTab = fake.addTab({ url: 'https://a.test/feed', status: 'complete' });
+    const otherTab = fake.addTab({ url: 'https://other.test/notes', status: 'complete' });
+
+    expect(await adoptServerSession({ force: true })).toBe(true);
+
+    expect(fake.tabUpdates).toContainEqual({
+      tabId: restrictedTab,
+      props: { url: 'chrome-extension://test/block/block.html?reason=manual_block' },
+    });
+    expect(fake.tabMessages.some((m) => m.tabId === otherTab && (m.message as { type?: string }).type === 'recheck')).toBe(true);
+    const pending = fake.storage.get('pendingNavigations') as Record<string, { url: string }>;
+    expect(pending[String(restrictedTab)]?.url).toBe('https://a.test/feed');
+
+    const diagnostics = fake.storage.get('diagnostics') as {
+      activeSessionId: string;
+      policyVersion: number;
+      installRuleIds?: number[];
+      installedRuleIds: number[];
+      restrictions: Array<{ value: string }>;
+    };
+    expect(diagnostics.activeSessionId).toBe(TEST_SESSION_ID);
+    expect(diagnostics.policyVersion).toBe(1);
+    expect(diagnostics.installedRuleIds).toEqual([1]);
+    expect(diagnostics.restrictions.map((r) => r.value)).toEqual(['a.test']);
+    // Diagnostics never store the visited page path or content.
+    expect(JSON.stringify(diagnostics)).not.toContain('/feed');
+  });
+
+  it('reloads a completed tab with no content script once, then respects the guard', async () => {
+    const tab = fake.addTab({ url: 'https://other.test/uninspected', status: 'complete', hasContentScript: false });
+
+    expect(await adoptServerSession({ force: true })).toBe(true);
+    expect(fake.tabReloads).toEqual([tab]);
+
+    // A second pass should not keep reloading the same URL.
+    await reconcileOpenTabs({ reason: 'test_second_pass', reloadMissing: true });
+    expect(fake.tabReloads).toEqual([tab]);
+  });
+
+  it('manual-only reconciliation redirects restricted tabs without re-classifying unrelated tabs', async () => {
+    await adoptServerSession({ force: true });
+
+    const restrictedTab = fake.addTab({ url: 'https://a.test/feed', status: 'complete' });
+    const otherTab = fake.addTab({ url: 'https://other.test/notes', status: 'complete' });
+    fake.tabMessages.length = 0;
+    fake.tabUpdates.length = 0;
+
+    await reconcileOpenTabs({ reason: 'maintenance', manualOnly: true });
+
+    expect(fake.tabUpdates).toContainEqual({
+      tabId: restrictedTab,
+      props: { url: 'chrome-extension://test/block/block.html?reason=manual_block' },
+    });
+    expect(fake.tabMessages.some((m) => m.tabId === otherTab)).toBe(false);
   });
 });

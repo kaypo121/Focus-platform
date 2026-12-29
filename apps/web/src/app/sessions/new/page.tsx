@@ -1,6 +1,6 @@
 ﻿'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import type {
@@ -22,11 +22,23 @@ import {
   type BreakPlan,
 } from '@focusguard/contracts';
 import { apiRequest, ApiError } from '@/lib/api';
-import { strictnessLabel } from '@/lib/labels';
+import { useAuth } from '@/lib/auth';
+import { restrictionLabel, strictnessLabel } from '@/lib/labels';
 import { useRequireAuth, AuthLoading } from '@/lib/require-auth';
 import { useActiveSessionRedirect } from '@/lib/use-active-session';
+import {
+  DEFAULT_SESSION_DRAFT_STATE,
+  clearSessionDraft,
+  hasSessionDraftContent,
+  loadSessionDraft,
+  saveSessionDraft,
+  submitAndClearSessionDraft,
+  type SessionDraftState,
+  type SessionStep,
+} from '@/lib/session-draft';
 
 const DURATIONS = [15, 25, 30, 45, 50, 60, 90, 120];
+const DRAFT_SAVE_DELAY_MS = 500;
 
 function parseLearningResources(value: string): PrepareSessionRequest['learningResources'] {
   return value
@@ -49,12 +61,30 @@ const ACTIVITIES: Array<{ type: ActivityType; label: string; hint: string }> = [
   { type: 'custom', label: 'Custom', hint: 'Define your own focus activity.' },
 ];
 
-type Step = 1 | 2 | 3 | 4;
+type Step = SessionStep;
+type SaveStatus = 'idle' | 'saving' | 'saved' | 'error';
+
+function browserStorage(): Storage | null {
+  try {
+    return typeof window === 'undefined' ? null : window.localStorage;
+  } catch {
+    return null;
+  }
+}
 
 export default function NewSessionPage() {
   const authed = useRequireAuth();
+  const { user } = useAuth();
+  // Returning to Start Session while a session is active resumes the original
+  // session instead of showing the setup wizard or creating a duplicate. The
+  // draft stays saved.
+  const checkingActive = useActiveSessionRedirect(Boolean(authed && user));
+  if (!authed || !user || checkingActive) return <AuthLoading />;
+  return <SessionSetup key={user.id} userId={user.id} />;
+}
+
+function SessionSetup({ userId }: { userId: string }) {
   const router = useRouter();
-  const checkingActive = useActiveSessionRedirect(authed);
 
   const [goals, setGoals] = useState<Goal[]>([]);
   const [restrictions, setRestrictions] = useState<Restriction[]>([]);
@@ -78,6 +108,181 @@ export default function NewSessionPage() {
   const [learningResourcesInput, setLearningResourcesInput] = useState('');
   const [preview, setPreview] = useState<PrepareSessionResponse | null>(null);
 
+  // Autosave draft state. The draft is not written until initial restoration
+  // finishes, so default values cannot overwrite an existing saved draft.
+  const [draftHydrated, setDraftHydrated] = useState(false);
+  const [draftExists, setDraftExists] = useState(false);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
+  const draftExistsRef = useRef(false);
+  const restoredDraftRef = useRef(false);
+  const skipHydrationSaveRef = useRef(false);
+  const completedRef = useRef(false);
+  const pendingSaveRef = useRef(false);
+  const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestDraftRef = useRef<SessionDraftState>({ ...DEFAULT_SESSION_DRAFT_STATE });
+
+  const draftState = useMemo<SessionDraftState>(() => ({
+    step,
+    goalId,
+    activityType,
+    activityTitle,
+    activityDescription,
+    durationMinutes,
+    customDuration,
+    strictness,
+    breakPlan,
+    selected,
+    learningResourcesInput,
+    plan,
+    preview,
+  }), [
+    step,
+    goalId,
+    activityType,
+    activityTitle,
+    activityDescription,
+    durationMinutes,
+    customDuration,
+    strictness,
+    breakPlan,
+    selected,
+    learningResourcesInput,
+    plan,
+    preview,
+  ]);
+  latestDraftRef.current = draftState;
+
+  function applyDraftState(draft: SessionDraftState): void {
+    setStep(draft.step);
+    setGoalId(draft.goalId);
+    setActivityType(draft.activityType);
+    setActivityTitle(draft.activityTitle);
+    setActivityDescription(draft.activityDescription);
+    setDurationMinutes(draft.durationMinutes);
+    setCustomDuration(draft.customDuration);
+    setStrictness(draft.strictness);
+    setBreakPlan(draft.breakPlan);
+    setSelected(draft.selected);
+    setLearningResourcesInput(draft.learningResourcesInput);
+    setPlan(draft.plan);
+    setPreview(draft.preview);
+  }
+
+  function resetDraftState(): void {
+    applyDraftState({
+      ...DEFAULT_SESSION_DRAFT_STATE,
+      selected: restrictions.map((restriction) => restriction.id),
+    });
+  }
+
+  function discardDraft(): void {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    pendingSaveRef.current = false;
+    draftExistsRef.current = false;
+    restoredDraftRef.current = false;
+    skipHydrationSaveRef.current = false;
+    completedRef.current = false;
+    clearSessionDraft(browserStorage(), userId);
+    setConfirmDiscard(false);
+    setDraftExists(false);
+    setSaveStatus('idle');
+    setError('');
+    resetDraftState();
+  }
+
+  // Restore the authenticated user's draft once on mount. The component is
+  // keyed by user id, so switching users mounts a fresh instance and never
+  // sees another account's draft.
+  useEffect(() => {
+    const storage = browserStorage();
+    const saved = storage ? loadSessionDraft(storage, userId) : null;
+    if (saved) {
+      applyDraftState(saved.state);
+      draftExistsRef.current = true;
+      restoredDraftRef.current = true;
+      skipHydrationSaveRef.current = true;
+      setDraftExists(true);
+      setSaveStatus('saved');
+    }
+    setDraftHydrated(true);
+  }, [userId]);
+
+  // Debounced autosave for every field, including partially completed steps.
+  useEffect(() => {
+    if (!draftHydrated || completedRef.current) return;
+    if (skipHydrationSaveRef.current) {
+      skipHydrationSaveRef.current = false;
+      return;
+    }
+    if (!hasSessionDraftContent(draftState) && !draftExistsRef.current) return;
+
+    setSaveStatus('saving');
+    pendingSaveRef.current = true;
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = setTimeout(() => {
+      saveTimerRef.current = null;
+      const storage = browserStorage();
+      const ok = storage ? saveSessionDraft(storage, userId, latestDraftRef.current) : false;
+      pendingSaveRef.current = false;
+      if (ok) {
+        draftExistsRef.current = true;
+        setDraftExists(true);
+        setSaveStatus('saved');
+      } else {
+        setSaveStatus('error');
+      }
+    }, DRAFT_SAVE_DELAY_MS);
+
+    return () => {
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+    };
+  }, [draftState, draftHydrated, userId]);
+
+  // Flush a pending debounced save when navigating away, reloading or hiding
+  // the tab. Skipped after a successful submission cleared the draft.
+  useEffect(() => {
+    const flush = (updateUi: boolean) => {
+      if (!pendingSaveRef.current || completedRef.current) return;
+      if (saveTimerRef.current) {
+        clearTimeout(saveTimerRef.current);
+        saveTimerRef.current = null;
+      }
+      const storage = browserStorage();
+      const ok = storage ? saveSessionDraft(storage, userId, latestDraftRef.current) : false;
+      pendingSaveRef.current = false;
+      if (ok) {
+        draftExistsRef.current = true;
+        if (updateUi) {
+          setDraftExists(true);
+          setSaveStatus('saved');
+        }
+      } else if (updateUi) {
+        setSaveStatus('error');
+      }
+    };
+    const onPageHide = () => flush(false);
+    const onBeforeUnload = () => flush(false);
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'hidden') flush(true);
+    };
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onBeforeUnload);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+      flush(false);
+    };
+  }, [userId]);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError('');
@@ -91,7 +296,10 @@ export default function NewSessionPage() {
       setRestrictions(r.restrictions);
       // Saved restrictions are the user's standing blocks, so include them in
       // every session by default. They can still be deselected in step 3.
-      setSelected(r.restrictions.map((restriction) => restriction.id));
+      // A restored draft keeps its own selections.
+      if (!restoredDraftRef.current) {
+        setSelected(r.restrictions.map((restriction) => restriction.id));
+      }
       setDevices(d.devices);
     } catch (err) {
       setError((err as Error).message);
@@ -100,7 +308,7 @@ export default function NewSessionPage() {
     }
   }, []);
 
-  useEffect(() => { if (authed && !checkingActive) void load(); }, [authed, checkingActive, load]);
+  useEffect(() => { if (draftHydrated) void load(); }, [draftHydrated, load]);
 
   const extension = useMemo(
     () => devices.find((d) => d.type === 'chrome_extension' || d.type === 'edge_extension') ?? null,
@@ -108,7 +316,9 @@ export default function NewSessionPage() {
   );
   const selectedGoal = useMemo(() => goals.find((g) => g.id === goalId) ?? null, [goals, goalId]);
 
-  if (!authed || checkingActive) return <AuthLoading />;
+  const draftHasContent = hasSessionDraftContent(draftState);
+  const saveStatusLabel =
+    saveStatus === 'saving' ? 'Saving...' : saveStatus === 'saved' ? 'Saved' : saveStatus === 'error' ? 'Unable to save' : '';
 
   function setDuration(value: number) { setDurationMinutes(value); setCustomDuration(String(value)); }
   function onCustomDuration(value: string) {
@@ -169,6 +379,18 @@ export default function NewSessionPage() {
       });
       setPreview(response);
       setStep(4);
+      // Persist the review step immediately so a refresh right after preparing
+      // restores it even before the debounced autosave fires.
+      const storage = browserStorage();
+      const nextDraft: SessionDraftState = { ...latestDraftRef.current, step: 4, preview: response };
+      const ok = storage ? saveSessionDraft(storage, userId, nextDraft) : false;
+      if (ok) {
+        draftExistsRef.current = true;
+        setDraftExists(true);
+        setSaveStatus('saved');
+      } else {
+        setSaveStatus('error');
+      }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not prepare the session.');
     } finally {
@@ -181,7 +403,19 @@ export default function NewSessionPage() {
     setError('');
     setBusy(true);
     try {
-      await apiRequest<StartSessionResponse>(`/sessions/${preview.session.id}/start`, { method: 'POST', idempotencyKey: crypto.randomUUID() });
+      await submitAndClearSessionDraft(browserStorage(), userId, async () => {
+        const result = await apiRequest<StartSessionResponse>(`/sessions/${preview.session.id}/start`, {
+          method: 'POST',
+          idempotencyKey: crypto.randomUUID(),
+        });
+        completedRef.current = true;
+        pendingSaveRef.current = false;
+        if (saveTimerRef.current) {
+          clearTimeout(saveTimerRef.current);
+          saveTimerRef.current = null;
+        }
+        return result;
+      });
       router.push(`/sessions/${preview.session.id}`);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Could not start the session.');
@@ -193,7 +427,7 @@ export default function NewSessionPage() {
     setSelected((current) => (current.includes(id) ? current.filter((x) => x !== id) : [...current, id]));
   }
 
-  if (loading) return <div className="empty"><span className="spinner" aria-label="Loading" /></div>;
+  if (!draftHydrated || loading) return <div className="empty"><span className="spinner" aria-label="Loading" /></div>;
 
   if (!extension) {
     return (
@@ -215,10 +449,43 @@ export default function NewSessionPage() {
           <h1>Start a focus session</h1>
           <p className="muted">Pick what you are working on and for how long. You set the rules now, and everything opens again by itself at the end.</p>
         </div>
-        <span className="pill" style={{ textTransform: 'none' }}>{`Step ${step} of 4`}</span>
+        <div className="row" style={{ gap: 10 }}>
+          {saveStatusLabel && (
+            <span
+              role="status"
+              aria-live="polite"
+              className={saveStatus === 'error' ? 'error-text small' : 'hint small'}
+              style={{ margin: 0 }}
+            >
+              {saveStatusLabel}
+            </span>
+          )}
+          {(draftExists || draftHasContent) && (
+            <button
+              type="button"
+              className="button ghost sm"
+              onClick={() => setConfirmDiscard(true)}
+              disabled={busy || confirmDiscard}
+            >
+              Discard draft
+            </button>
+          )}
+          <span className="pill" style={{ textTransform: 'none' }}>{`Step ${step} of 4`}</span>
+        </div>
       </div>
 
       {error && <p className="error-text">{error}</p>}
+
+      {confirmDiscard && (
+        <div className="card" role="alertdialog" aria-labelledby="discardSessionDraftTitle">
+          <strong id="discardSessionDraftTitle">Discard this draft?</strong>
+          <p className="hint">Your session setup will be cleared from this browser. Saved goals, restrictions and sessions are not affected.</p>
+          <div className="row">
+            <button type="button" className="button ghost" onClick={() => setConfirmDiscard(false)}>Keep editing</button>
+            <button type="button" className="button danger" onClick={discardDraft}>Discard draft</button>
+          </div>
+        </div>
+      )}
 
       <div className="card">
         {step === 1 && (
@@ -386,7 +653,7 @@ export default function NewSessionPage() {
             <div>
               <p className="label faint small">Restrictions</p>
               {preview.preview.restrictions.length === 0 ? <p className="muted small">None. Activity-aware classification will still apply.</p> : (
-                <div className="chips">{preview.preview.restrictions.map((r) => <span key={`${r.kind}:${r.value}`} className="pill">{r.label}</span>)}</div>
+                <div className="chips">{preview.preview.restrictions.map((r) => <span key={`${r.kind}:${r.value}`} className="pill">{restrictionLabel(r.kind, r.value, r.label)}</span>)}</div>
               )}
             </div>
             {preview.preview.learningResources.length > 0 && (

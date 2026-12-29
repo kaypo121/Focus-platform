@@ -120,6 +120,16 @@ function renderProtection(state: PopupState): void {
   ];
   if (state.pendingEvents > 0) parts.push(`${plural(state.pendingEvents, 'event')} waiting to sync.`);
   if (state.reason) parts.push(state.reason);
+  const d = state.diagnostics;
+  if (d.activeSessionId) parts.push(`Session ${d.activeSessionId.slice(0, 8)}${d.policyVersion !== null ? `, policy v${d.policyVersion}` : ''}.`);
+  if (d.installedRuleIds.length > 0) parts.push(`Installed rule ids: ${d.installedRuleIds.join(', ')}.`);
+  if (d.signatureVerification) {
+    parts.push(d.signatureVerification.ok ? 'Signature checked.' : `Signature check failed (${d.signatureVerification.reason ?? 'unknown'}).`);
+  }
+  if (d.lastSync) parts.push(`Last sync: ${d.lastSync.result} at ${new Date(d.lastSync.at).toLocaleTimeString()}.`);
+  if (d.heartbeat) parts.push(`Heartbeat: ${d.heartbeat.ok ? 'sent' : 'failed'} at ${new Date(d.heartbeat.at).toLocaleTimeString()}.`);
+  if (d.lastReconciledAt) parts.push(`Open tabs reconciled at ${new Date(d.lastReconciledAt).toLocaleTimeString()}.`);
+  if (d.enforcementError) parts.push(`Last error: ${d.enforcementError.context}.`);
   el('protection').textContent = parts.join(' ');
 }
 

@@ -23,16 +23,26 @@ import { chromium, type BrowserContext, type CDPSession, type Page, type Worker 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../..');
 const backendDir = join(repoRoot, 'apps/backend');
+const webDir = join(repoRoot, 'apps/web');
 const extensionDir = join(repoRoot, 'apps/extension');
 
 export const PASSWORD = 'E2e-Password-2026';
 
 export type Stack = {
   apiUrl: string;
+  webUrl: string;
+  sitePort: number;
   siteUrl: (host: string, path: string) => string;
   context: BrowserContext;
   extensionId: string;
   worker: Worker;
+  /** Flip the backend classifier kill switch through the real operations command. */
+  setKillSwitch(enabled: boolean): void;
+  /**
+   * Terminates the extension's MV3 service worker through DevTools and wakes it
+   * again by reloading an extension page. Returns the new worker instance.
+   */
+  restartServiceWorker(wake: Page): Promise<Worker>;
   stop(): Promise<void>;
 };
 
@@ -76,7 +86,7 @@ async function waitFor<T>(what: string, probe: () => Promise<T | null | undefine
 
 export { waitFor };
 
-function titleFor(path: string): string {
+export function titleFor(path: string): string {
   if (path.startsWith('/block')) return 'BLOCK celebrity gossip';
   if (path.startsWith('/allow')) return 'ALLOW python tutorial';
   return 'Meeting notes';
@@ -102,7 +112,9 @@ export async function startStack(): Promise<Stack> {
 
   const apiPort = await freePort();
   const sitePort = await freePort();
+  const webPort = await freePort();
   const apiUrl = `http://127.0.0.1:${apiPort}`;
+  const webUrl = `http://127.0.0.1:${webPort}`;
 
   const backend: ChildProcess = spawn(process.execPath, ['dist/main.js'], {
     cwd: backendDir,
@@ -128,13 +140,20 @@ export async function startStack(): Promise<Stack> {
   const userDataDir = mkdtempSync(join(tmpdir(), 'focusguard-e2e-profile-'));
   const buildDir = mkdtempSync(join(tmpdir(), 'focusguard-e2e-extension-'));
   let context: BrowserContext | undefined;
+  let web: ChildProcess | undefined;
+  let webLog = '';
+  let webExited = false;
 
   const stop = async (): Promise<void> => {
-    // Set E2E_VERBOSE=1 to see what the backend logged, which is usually where a failing run explains itself.
-    if (process.env.E2E_VERBOSE) console.log(`--- backend log ---\n${backendLog.slice(-6000)}`);
+    // Set E2E_VERBOSE=1 to see what the servers logged, which is usually where a failing run explains itself.
+    if (process.env.E2E_VERBOSE) {
+      console.log(`--- backend log ---\n${backendLog.slice(-6000)}`);
+      console.log(`--- web log ---\n${webLog.slice(-3000)}`);
+    }
     await context?.close().catch(() => undefined);
     await new Promise<void>((done) => site.close(() => done()));
     if (!backendExited) backend.kill();
+    if (web && !webExited) web.kill();
     // Windows keeps the profile locked for a moment after Chromium exits, so retry instead of leaving it behind.
     const retry = { recursive: true, force: true, maxRetries: 10, retryDelay: 300 } as const;
     rmSync(userDataDir, retry);
@@ -145,6 +164,29 @@ export async function startStack(): Promise<Stack> {
     await waitFor('the backend to answer', async () => {
       if (backendExited) throw new Error(`the backend exited early:\n${backendLog.slice(-1500)}`);
       const res = await fetch(`${apiUrl}/api/v1/health`).catch(() => null);
+      return res?.ok;
+    });
+
+    // The dashboard is real UI too; serve its production build so the
+    // protection card test runs against the exact client the user sees.
+    if (!existsSync(join(webDir, '.next', 'BUILD_ID'))) {
+      throw new Error(
+        'The web dashboard is not built. Run `pnpm --filter @focusguard/web build` before `pnpm test:e2e`.',
+      );
+    }
+    const nextBin = join(webDir, 'node_modules/next/dist/bin/next');
+    if (!existsSync(nextBin)) throw new Error(`Next.js is not installed at ${nextBin}.`);
+    web = spawn(process.execPath, [nextBin, 'start', '-p', String(webPort), '-H', '127.0.0.1'], {
+      cwd: webDir,
+      env: { ...process.env, NODE_ENV: 'production' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    web.stdout?.on('data', (chunk) => (webLog += String(chunk)));
+    web.stderr?.on('data', (chunk) => (webLog += String(chunk)));
+    web.once('exit', () => (webExited = true));
+    await waitFor('the dashboard to answer', async () => {
+      if (webExited) throw new Error(`the dashboard exited early:\n${webLog.slice(-1500)}`);
+      const res = await fetch(`${webUrl}/login`).catch(() => null);
       return res?.ok;
     });
 
@@ -170,15 +212,69 @@ export async function startStack(): Promise<Stack> {
       ],
     });
     const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker', { timeout: 20_000 }));
-    if (process.env.E2E_VERBOSE) worker.on('console', (message) => (backendLog += `\n[worker ${message.type()}] ${message.text()}`));
-    return {
+    const extensionId = new URL(worker.url()).host;
+    const attachWorkerLogging = (target: Worker): void => {
+      if (process.env.E2E_VERBOSE) {
+        target.on('console', (message) => (backendLog += `\n[worker ${message.type()}] ${message.text()}`));
+      }
+    };
+    attachWorkerLogging(worker);
+    const stack: Stack = {
       apiUrl,
+      webUrl,
+      sitePort,
       siteUrl: (host, path) => `http://${host}:${sitePort}${path}`,
       context,
-      extensionId: new URL(worker.url()).host,
+      extensionId,
       worker,
+      setKillSwitch(enabled: boolean) {
+        try {
+          execFileSync(process.execPath, ['dist/ops/kill-switch.js', enabled ? 'on' : 'off'], {
+            cwd: backendDir,
+            env: process.env,
+            stdio: 'pipe',
+          });
+        } catch (error) {
+          const stderr = (error as { stderr?: Buffer }).stderr?.toString() ?? '';
+          throw new Error(`Could not set the classifier kill switch: ${stderr || (error as Error).message}`);
+        }
+      },
+      async restartServiceWorker(wake: Page): Promise<Worker> {
+        const previous = stack.worker;
+        const pageSession = await context!.newCDPSession(wake);
+        try {
+          await pageSession.send('ServiceWorker.enable');
+          let markStopped: (() => void) | undefined;
+          const stopped = new Promise<void>((resolve) => {
+            markStopped = resolve;
+          });
+          pageSession.on(
+            'ServiceWorker.workerVersionUpdated',
+            (event: { versions?: Array<{ runningStatus?: string }> }) => {
+              if (event.versions?.some((version) => version.runningStatus === 'stopped')) markStopped?.();
+            },
+          );
+          await pageSession.send('ServiceWorker.stopAllWorkers');
+          await Promise.race([
+            stopped,
+            new Promise<never>((_, reject) =>
+              setTimeout(() => reject(new Error('The extension service worker did not stop.')), 15_000),
+            ),
+          ]);
+        } finally {
+          await pageSession.detach().catch(() => undefined);
+        }
+        // Reloading an extension page messages the worker, waking a fresh MV3
+        // worker context with the same persisted storage and dynamic rules.
+        await wake.reload().catch(() => undefined);
+        const next = context!.serviceWorkers().find((candidate) => candidate !== previous) ?? previous;
+        if (next !== previous) attachWorkerLogging(next);
+        stack.worker = next;
+        return next;
+      },
       stop,
     };
+    return stack;
   } catch (error) {
     await stop();
     throw error;
@@ -186,7 +282,7 @@ export async function startStack(): Promise<Stack> {
 }
 
 /** Minimal API client for arranging the account the extension signs into. */
-export async function arrangeAccount(apiUrl: string, blockedDomain: string) {
+export async function arrangeAccount(apiUrl: string, blockedDomains: string | string[]) {
   const call = async (method: string, path: string, token: string | null, body?: unknown) => {
     const res = await fetch(`${apiUrl}/api/v1${path}`, {
       method,
@@ -203,9 +299,15 @@ export async function arrangeAccount(apiUrl: string, blockedDomain: string) {
     title: 'Learn Python',
     description: 'Learn Python programming and build an inventory application with object oriented design.',
   });
-  await call('POST', '/restrictions', token, { kind: 'domain', value: blockedDomain });
+  for (const domain of Array.isArray(blockedDomains) ? blockedDomains : [blockedDomains]) {
+    await call('POST', '/restrictions', token, { kind: 'domain', value: domain });
+  }
   return {
     email,
+    token,
+    api(method: string, path: string, body?: unknown) {
+      return call(method, path, token, body);
+    },
     async remove() {
       await call('DELETE', '/account', token, { password: PASSWORD, confirmation: 'DELETE' });
     },

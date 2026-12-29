@@ -60,6 +60,7 @@ beforeEach(() => {
   fake.alarms.clear();
   fake.notifications.length = 0;
   fake.badge.text = '';
+  fake.resetTabs();
 });
 
 describe('applyBreakState', () => {
@@ -112,6 +113,8 @@ describe('applyBreakState', () => {
     await installRules(storeSession());
     vi.setSystemTime(at('09:25'));
     await applyBreakState();
+    // A manually restricted page opened during the break.
+    const restrictedTab = fake.addTab({ url: 'https://instagram.com/feed', status: 'complete' });
     vi.setSystemTime(at('09:35'));
     await applyBreakState();
 
@@ -120,6 +123,10 @@ describe('applyBreakState', () => {
     expect(fake.notifications.map((n) => n.title)).toEqual(['Break time', 'Break over']);
     expect(fake.notifications[1]!.message).toContain('Learn Python');
     expect(fake.alarms.has('focusguard-break')).toBe(false);
+    expect(fake.tabUpdates).toContainEqual({
+      tabId: restrictedTab,
+      props: { url: 'chrome-extension://test/block/block.html?reason=manual_block' },
+    });
   });
 
   it('adopted mid-break (a new browser start): blocking is already off and the user is told', async () => {

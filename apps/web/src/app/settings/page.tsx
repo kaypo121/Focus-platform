@@ -1,7 +1,6 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
 import type { AccountExportResponse, Device } from '@focusguard/contracts';
 import { apiRequest } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
@@ -15,9 +14,9 @@ type Privacy = {
 };
 
 export default function SettingsPage() {
-  const authed = useRequireAuth();
+  const [accountDeleted, setAccountDeleted] = useState(false);
+  const authed = useRequireAuth(accountDeleted ? '/register' : '/login');
   const { user, logout } = useAuth();
-  const router = useRouter();
   const [devices, setDevices] = useState<Device[]>([]);
   const [privacy, setPrivacy] = useState<Privacy | null>(null);
   const [error, setError] = useState('');
@@ -77,8 +76,8 @@ export default function SettingsPage() {
     setBusy(true);
     try {
       await apiRequest('/account', { method: 'DELETE', body: { password, confirmation: 'DELETE' } });
+      setAccountDeleted(true);
       await logout();
-      router.push('/register');
     } catch (err) {
       setError((err as Error).message);
       setBusy(false);

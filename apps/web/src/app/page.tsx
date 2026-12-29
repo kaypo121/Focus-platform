@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
 import type { ActiveSessionResponse, AnalyticsHistoryResponse, AnalyticsSummaryResponse, Device, SessionHistoryResponse } from '@focusguard/contracts';
 import { apiRequest } from '@/lib/api';
-import { statusLabel, statusTone, strictnessLabel } from '@/lib/labels';
+import { protectionStatusLabel, statusLabel, statusTone, strictnessLabel } from '@/lib/labels';
 import { sessionPath } from '@/lib/active-session';
 import { useRequireAuth, AuthLoading } from '@/lib/require-auth';
 import { SessionDial } from '@/components/countdown';
@@ -20,8 +20,8 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     setError('');
     try {
       const [a, d, s, h, t] = await Promise.all([
@@ -37,20 +37,28 @@ export default function DashboardPage() {
       setSummary(s);
       setHistory(h);
     } catch (err) {
-      setError((err as Error).message);
+      if (!silent) setError((err as Error).message);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    if (authed) void load();
+    if (!authed) return;
+    void load();
+    // Keep protection status and the active session current while the
+    // dashboard stays open, so a heartbeat from the extension shows up.
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void load(true);
+    }, 5_000);
+    return () => window.clearInterval(timer);
   }, [authed, load]);
 
   if (!authed) return <AuthLoading />;
 
   const session = active?.session ?? null;
   const extension = devices.find((d) => d.type === 'chrome_extension' || d.type === 'edge_extension');
+  const protection = protectionStatusLabel(extension?.enforcementStatus, Boolean(extension));
   const current = summary?.current;
   const weeks = lastWeeks(trend?.weeks ?? [], 8);
 
@@ -109,11 +117,13 @@ export default function DashboardPage() {
         <div className="card stat">
           <span className="label">Protection</span>
           <span className="value">
-            <span className={`pill ${extension?.enforcementStatus === 'ok' ? 'ok' : extension ? 'warn' : 'danger'}`}>
-              {extension?.enforcementStatus ?? 'no device'}
-            </span>
+            <span className={`pill ${protection.tone}`}>{protection.text}</span>
           </span>
-          <span className="hint">{extension ? `Last seen ${extension.lastSeenAt ? new Date(extension.lastSeenAt).toLocaleString() : 'never'}` : 'Install the extension to enable protection.'}</span>
+          <span className="hint">
+            {extension
+              ? `${protection.hint} Last seen ${extension.lastSeenAt ? new Date(extension.lastSeenAt).toLocaleString() : 'never'}.`
+              : protection.hint}
+          </span>
         </div>
         <div className="card stat">
           <span className="label">Focused this week</span>

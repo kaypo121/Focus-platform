@@ -4,9 +4,10 @@ import { getItem, setItem } from '../shared/storage';
 import { STORAGE_KEYS } from '../shared/storage-keys';
 import { loadTimeState, trustedNow } from '../shared/time';
 import { refreshBadge } from './badge';
-import { currentEnforcementSnapshot, setEnforcementSnapshot } from './heartbeat';
-import { clearAllRules, installRules } from './rules';
-import { loadActiveSession, recheckOpenTabs } from './session-store';
+import { describeRestrictions, logEnforcement, recordEnforcementError, updateDiagnostics } from './diagnostics';
+import { currentEnforcementSnapshot, sendHeartbeat, setEnforcementSnapshot } from './heartbeat';
+import { clearAllRules, installRules, installedRuleIds, rulesCoverPolicy } from './rules';
+import { loadActiveSession, reconcileOpenTabs } from './session-store';
 
 /**
  * Planned breaks (ADR-0015).
@@ -73,19 +74,71 @@ export async function applyBreakState(): Promise<void> {
   if (current && !wasOnBreak) {
     await clearAllRules();
     const snapshot = await currentEnforcementSnapshot();
-    await setEnforcementSnapshot({ ...snapshot, rulesInstalled: 0, updatedAt: new Date().toISOString() });
+    await setEnforcementSnapshot({
+      ...snapshot,
+      status: 'ok',
+      reason: undefined,
+      rulesInstalled: 0,
+      policyVerified: true,
+      permissionsOk: true,
+      activeSessionId: session.sessionId,
+      updatedAt: new Date().toISOString(),
+    });
+    await updateDiagnostics({
+      activeSessionId: session.sessionId,
+      policyVersion: session.policy.policyVersion,
+      installedRuleIds: [],
+      restrictions: describeRestrictions(session.policy),
+    }).catch(() => undefined);
+    logEnforcement('break started', {
+      sessionId: session.sessionId,
+      policyVersion: session.policy.policyVersion,
+      rulesInstalled: 0,
+    });
     await notify(
       `focusguard-break-${current.startAt}`,
       'Break time',
       `Your sites are open until ${clock(current.endAt)}. Blocking turns back on by itself.`,
     );
+    await sendHeartbeat('break_started');
   } else if (!current && wasOnBreak) {
-    const rulesInstalled = await installRules(session.policy);
+    let rulesInstalled = 0;
+    try {
+      rulesInstalled = await installRules(session.policy);
+    } catch (error) {
+      await recordEnforcementError('install_rules_after_break', error);
+    }
+    const coverage = rulesCoverPolicy(session.policy, rulesInstalled);
     const snapshot = await currentEnforcementSnapshot();
-    await setEnforcementSnapshot({ ...snapshot, rulesInstalled, updatedAt: new Date().toISOString() });
+    await setEnforcementSnapshot({
+      ...snapshot,
+      status: coverage.ok ? 'ok' : 'degraded',
+      reason: coverage.ok ? undefined : coverage.reason,
+      rulesInstalled,
+      policyVerified: true,
+      permissionsOk: true,
+      activeSessionId: session.sessionId,
+      updatedAt: new Date().toISOString(),
+    });
+    const ruleIds = await installedRuleIds().catch(() => [] as number[]);
+    await updateDiagnostics({
+      activeSessionId: session.sessionId,
+      policyVersion: session.policy.policyVersion,
+      installedRuleIds: ruleIds,
+      restrictions: describeRestrictions(session.policy),
+    }).catch(() => undefined);
+    logEnforcement('break ended', {
+      sessionId: session.sessionId,
+      policyVersion: session.policy.policyVersion,
+      rulesInstalled,
+      ruleIds,
+      degraded: coverage.ok ? undefined : coverage.reason,
+    });
     await notify('focusguard-break-over', 'Break over', `Back to ${session.goalTitle}. Blocking is on again.`);
-    // Pages opened during the break are already loaded; ask content scripts to re-check.
-    void recheckOpenTabs();
+    // Pages opened during the break are already loaded; reconcile open tabs so
+    // manual restrictions redirect again and other pages are re-evaluated.
+    await reconcileOpenTabs({ reason: 'break_ended', reloadMissing: true });
+    await sendHeartbeat('break_ended');
   }
 
   await setItem(STORAGE_KEYS.breakState, { sessionId: session.sessionId, onBreak: current !== null } satisfies BreakFlag);

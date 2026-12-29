@@ -42,6 +42,8 @@ export const STORAGE_KEYS = {
   uncertainAsked: 'uncertainAsked',
   /** Highest verified policy version per session, kept outside the mutable session record. */
   policyHighWater: 'policyHighWater',
+  /** Enforcement diagnostics (ids, counts and timestamps only; never page content). */
+  diagnostics: 'diagnostics',
 } as const;
 
 export type StorageKey = (typeof STORAGE_KEYS)[keyof typeof STORAGE_KEYS];

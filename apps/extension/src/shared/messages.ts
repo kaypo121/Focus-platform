@@ -5,6 +5,7 @@
  */
 
 import { breakPlanSchema, type BreakPlan } from '@focusguard/contracts';
+import type { EnforcementDiagnostics } from './types';
 
 export type PageSignals = {
   url: string;
@@ -55,6 +56,7 @@ export type PopupState = EnforcementView & {
   authenticated: boolean;
   email: string | null;
   lastFinished: FinishedSession | null;
+  diagnostics: EnforcementDiagnostics;
 };
 
 /** Sent to the content script when the classifier could not decide (PRD FR-C3). */

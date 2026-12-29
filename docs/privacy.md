@@ -24,17 +24,17 @@
 
 | Permission | Why |
 |---|---|
-| `storage` | Persist the active session, signed policy, rules, time high-water mark, cache and event queue. |
+| `storage` | Persist the active session, signed policy, rules, time high-water mark, cache, event queue and local enforcement diagnostics (session/rule ids, counts and timestamps only, never page content). |
 | `alarms` | End sessions on time even if no tab is open and the service worker sleeps. |
 | `declarativeNetRequest` | Enforce manual domain/category blocks for top-level and iframe navigations in the network stack before pages load. |
 | `webNavigation` | Detect top-level and history-state navigations for goal-aware decisions. |
-| `tabs` | Recover the original URL after a block redirect, re-check open tabs when a session starts or a break ends, and close a set-aside tab when you choose "Back to work". |
+| `tabs` | Redirect an already-open page that matches a manual restriction as soon as a session is committed or becomes active (even before its next navigation), recover the original URL after a block redirect, re-check a tab when you switch to it or it finishes loading and when a break ends, and close a set-aside tab when you choose "Back to work". |
 | `notifications` | Tell you once when a session ends or a planned break starts/ends. No other notifications are sent. |
 | Host permissions (`http/https`) | The extension only protects the sites you browse; it cannot judge a page it cannot see. Content scripts declared in the manifest extract the minimal page signals. |
 
 ## How classification data is used
 
-Page signals are sent to the FocusGuard backend only while a session is active, and only to decide relevance to the active goal. The backend first applies deterministic rules and a goal-scoped cache; an LLM provider is called only when needed and only receives the minimal signal. Output is schema-validated. No page text is written to logs or analytics.
+Page signals are sent to the FocusGuard backend only while a session is active, and only to decide relevance to the active goal. The backend first applies deterministic rules and a goal-scoped cache; an LLM provider is called only when needed and only receives the minimal signal. Output is schema-validated. No page text is written to logs or analytics. Extension diagnostic logs contain only session/policy identifiers, rule ids, configured restriction labels, counts, outcomes and timestamps.
 
 ## Retention
 

@@ -47,6 +47,51 @@ export type EnforcementSnapshot = {
   updatedAt: string;
 };
 
+/** Enforcement health metadata for troubleshooting; never contains page content. */
+export type EnforcementDiagnostics = {
+  activeSessionId: string | null;
+  policyVersion: number | null;
+  lastSync: {
+    at: string;
+    ok: boolean;
+    result: string;
+    error?: string;
+  } | null;
+  signatureVerification: {
+    at: string;
+    ok: boolean;
+    reason?: string;
+  } | null;
+  installedRuleIds: number[];
+  restrictions: Array<{
+    id: string;
+    kind: string;
+    value: string;
+    label: string;
+    domainCount: number;
+  }>;
+  heartbeat: {
+    at: string;
+    ok: boolean;
+    reason?: string;
+    error?: string;
+  } | null;
+  lastReconciledAt: string | null;
+  lastReconcile: {
+    at: string;
+    reason: string;
+    redirected: number;
+    rechecked: number;
+    reloaded: number;
+    errors: number;
+  } | null;
+  enforcementError: {
+    at: string;
+    context: string;
+    message: string;
+  } | null;
+};
+
 export type QueuedEvent = {
   id: string;
   sessionId: string;
