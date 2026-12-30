@@ -1,6 +1,11 @@
 /** @type {import('next').NextConfig} */
-const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL ?? process.env.BACKEND_URL ?? 'http://localhost:4000';
 const isProduction = process.env.NODE_ENV === 'production';
+// Vercel routes /api/* to the backend service on the same origin, so the
+// production default is a relative URL. Local development and split-origin
+// Docker deployments can still set NEXT_PUBLIC_BACKEND_URL explicitly.
+// BACKEND_URL is a runtime-only Vercel service binding and is intentionally not
+// read at build time.
+const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL ?? (isProduction ? '' : 'http://localhost:4000');
 
 let apiOrigin = '';
 try {

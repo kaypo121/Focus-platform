@@ -78,9 +78,13 @@ async function bootstrap(): Promise<void> {
     SwaggerModule.setup('api/docs', app, document);
   }
 
-  await app.listen(config.API_PORT);
+  // Vercel Functions inject PORT; local and container runs keep using API_PORT.
+  const port = Number(process.env.PORT) || config.API_PORT;
+  await app.listen(port);
   logger.log(`FocusGuard API listening on ${config.API_PUBLIC_URL} (${config.NODE_ENV})`);
-  logger.log(`Classifier provider: ${config.CLASSIFIER_PROVIDER} / ${config.CLASSIFIER_MODEL}`);
+  const classifierModel =
+    config.CLASSIFIER_PROVIDER === 'ollama' ? config.OLLAMA_MODEL : config.CLASSIFIER_MODEL;
+  logger.log(`Classifier provider: ${config.CLASSIFIER_PROVIDER} / ${classifierModel}`);
 }
 
 /** Exact origins by default; only Chrome extension ids and explicit subdomain wildcards are special-cased. */

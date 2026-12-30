@@ -67,6 +67,7 @@ classification allows the page with a prompt; it never blocks on a guess.
 | `apps/backend/src/db/` | `schema.ts` (Drizzle), `db.module.ts` (`DATABASE` token), `migrate.ts`, `provision-app-role.ts`, `seed.ts` |
 | `apps/backend/drizzle/` | SQL migrations `0000`-`0008` and `meta/_journal.json` |
 | `apps/backend/src/*.integration.ts` | Supertest journeys against the real Nest app and Postgres |
+| `vercel.json` | Vercel multi-service config: `backend` and `web` services, `/api/*` and catch-all rewrites, web-to-backend binding |
 | `apps/web/src/app/<area>/page.tsx` | Dashboard pages, all client components |
 | `apps/web/src/lib/` | `api.ts` (`apiRequest`, token storage, refresh), `auth.tsx` (`AuthProvider`), `require-auth.tsx` |
 | `apps/web/src/components/` | `site-header.tsx` (the `NAV` list), `visuals.tsx` (Logo, Ring, WeekBars, SessionDial), `countdown.tsx` |
@@ -147,20 +148,28 @@ pnpm --filter @focusguard/backend flags:kill-switch on   # stop LLM calls withou
   `pnpm db:provision-app-role`. Migration `0008` creates the role, grants and default privileges; provisioning reads
   `APP_DATABASE_USER` and `APP_DATABASE_PASSWORD` (12+ characters) and re-applies grants. Integration and e2e tests
   connect with `DATABASE_URL`, so the role must be provisioned after migrations.
-- The web app takes `BACKEND_URL` from the process environment in `next.config.js` and bakes it in as
-  `NEXT_PUBLIC_BACKEND_URL`. Next does not read the root `.env`, so local dev falls back to `http://localhost:4000`.
-  Docker passes the URL as a build argument.
+- The web app bakes `NEXT_PUBLIC_BACKEND_URL` at build time from the process environment in `next.config.js`. When it is
+  unset, production builds default to a relative same-origin API URL (Vercel rewrites `/api/*` to the backend service) and
+  local dev falls back to `http://localhost:4000`. Docker passes the URL as a build argument. `BACKEND_URL` is injected
+  at runtime only by the Vercel `web -> backend` service binding and is not read by `next.config.js`.
+- On Vercel, `API_PUBLIC_URL` and `WEB_PUBLIC_URL` default to the origin from `VERCEL_PROJECT_PRODUCTION_URL` or
+  `VERCEL_URL` when unset; `CORS_ORIGINS` must still be set explicitly (include `chrome-extension://*` for the extension).
+  The backend honours `PORT` when set, falling back to `API_PORT`. Binding environment variables resolve only in runtime
+  functions, never during builds or middleware.
+- `vercel.json` sets the backend service's `entrypoint` to `src/main.ts` and `outputDirectory` to `.` so
+  `@vercel/backends` bundles from source instead of picking up the prebuilt `dist/main.js` (vercel/vercel#17651 breaks
+  pnpm workspace dependency resolution when prebuilt output is moved to the function root).
 
 | Area | Variable names |
 |---|---|
 | Database | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` (docker-compose), `DATABASE_URL` (runtime app role), `MIGRATION_DATABASE_URL` (owner/admin migrations), `APP_DATABASE_USER`, `APP_DATABASE_PASSWORD` (role provisioning) |
-| Core | `NODE_ENV`, `API_PORT`, `API_PUBLIC_URL`, `WEB_PUBLIC_URL`, `CORS_ORIGINS`, `TRUST_PROXY_HOPS` |
+| Core | `NODE_ENV`, `API_PORT`, `PORT` (Vercel Functions), `API_PUBLIC_URL`, `WEB_PUBLIC_URL`, `CORS_ORIGINS`, `TRUST_PROXY_HOPS` |
 | Auth | `JWT_ACCESS_SECRET`, `REFRESH_TOKEN_PEPPER`, `ACCESS_TOKEN_TTL_SECONDS`, `REFRESH_TOKEN_TTL_DAYS` |
 | Policy signing | `POLICY_SIGNING_KEY_ID`, `POLICY_SIGNING_PRIVATE_KEY`, `POLICY_SIGNING_PUBLIC_KEY`, `POLICY_PREVIOUS_SIGNING_KEY_ID`, `POLICY_PREVIOUS_SIGNING_PUBLIC_KEY` |
 | Session | `EMERGENCY_COOLDOWN_SECONDS` |
-| Classifier | `CLASSIFIER_PROVIDER` (`openai`, `ollama`, `heuristic`, `mock`), `CLASSIFIER_MODEL`, `CLASSIFIER_BASE_URL`, `CLASSIFIER_API_KEY`, `CLASSIFIER_TIMEOUT_MS`, `CLASSIFIER_MIN_CONFIDENCE`, `CLASSIFIER_DAILY_CALL_BUDGET`, `CLASSIFIER_DAILY_COST_BUDGET_USD`, `CLASSIFIER_INPUT_COST_PER_1K`, `CLASSIFIER_OUTPUT_COST_PER_1K`, `CLASSIFIER_RATE_LIMIT_PER_MINUTE`, `CLASSIFIER_KILL_SWITCH`, `OLLAMA_BASE_URL`, `OLLAMA_MODEL` |
+| Classifier | `CLASSIFIER_PROVIDER` (`openai`, `ollama`, `heuristic`, `mock`), `CLASSIFIER_MODEL`, `CLASSIFIER_BASE_URL`, `CLASSIFIER_API_KEY`, `CLASSIFIER_TIMEOUT_MS`, `CLASSIFIER_MIN_CONFIDENCE`, `CLASSIFIER_DAILY_CALL_BUDGET`, `CLASSIFIER_DAILY_COST_BUDGET_USD`, `CLASSIFIER_INPUT_COST_PER_1K`, `CLASSIFIER_OUTPUT_COST_PER_1K`, `CLASSIFIER_RATE_LIMIT_PER_MINUTE`, `CLASSIFIER_KILL_SWITCH`, `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OLLAMA_KEEP_ALIVE` |
 | Retention / observability | `ACTIVITY_RETENTION_DAYS`, `CLASSIFICATION_CACHE_TTL_DAYS`, `SENTRY_DSN`, `LOG_LEVEL` |
-| Web / extension | `BACKEND_URL`, `VITE_API_BASE_URL`, `VITE_WEB_BASE_URL`, `VITE_POLICY_PUBLIC_KEYS` |
+| Web / extension | `NEXT_PUBLIC_BACKEND_URL` (build-time), `BACKEND_URL` (Vercel service binding, runtime-only), `VITE_API_BASE_URL`, `VITE_WEB_BASE_URL`, `VITE_POLICY_PUBLIC_KEYS` |
 
 - `CLASSIFIER_PROVIDER` defaults to `heuristic` in code; `.env.example` sets `ollama`. `CLASSIFIER_TIMEOUT_MS` is capped
   at 30000 by the schema. In production, `openai` without `CLASSIFIER_API_KEY` fails the boot. `TRUST_PROXY_HOPS`

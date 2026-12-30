@@ -120,6 +120,7 @@ function createProvider(): ClassifierProvider {
     return new OllamaClassifierProvider({
       OLLAMA_BASE_URL: envValue('OLLAMA_BASE_URL') ?? 'http://localhost:11434',
       OLLAMA_MODEL: envValue('OLLAMA_MODEL') ?? 'llama3.2',
+      OLLAMA_KEEP_ALIVE: envValue('OLLAMA_KEEP_ALIVE') ?? '30m',
     } as never);
   }
   return new HeuristicClassifierProvider({} as never);

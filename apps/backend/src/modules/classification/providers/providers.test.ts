@@ -61,3 +61,28 @@ describe.each([
     );
   });
 });
+
+describe('OllamaClassifierProvider keep-alive', () => {
+  it('sends keep_alive and the configured model with every classification request', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push({ url, init });
+        return { ok: true, status: 200, json: async () => ollama(good) } as Response;
+      }),
+    );
+    const provider = new OllamaClassifierProvider({
+      ...config,
+      OLLAMA_KEEP_ALIVE: '45m',
+    } as AppConfig);
+
+    await provider.classify(input, new AbortController().signal);
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe('http://ollama.test/api/chat');
+    const body = JSON.parse(String(calls[0]!.init?.body)) as Record<string, unknown>;
+    expect(body.keep_alive).toBe('45m');
+    expect(body.model).toBe('llama-test');
+  });
+});

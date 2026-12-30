@@ -266,6 +266,7 @@ export class StudyAiService {
             model: this.config.OLLAMA_MODEL,
             stream: false,
             format: 'json',
+            keep_alive: this.config.OLLAMA_KEEP_ALIVE || '30m',
             options: { temperature: 0 },
             messages: [
               { role: 'system', content: system },

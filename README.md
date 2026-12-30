@@ -217,6 +217,27 @@ Sign in inside the extension popup with the same account, then start a session e
 5. **Dashboard image.** `docker build -f apps/web/Dockerfile --build-arg NEXT_PUBLIC_BACKEND_URL=https://api.example.com -t focusguard-web .` The backend URL is fixed at build time.
 6. **Extension.** Set `VITE_API_BASE_URL` (your public API URL), `VITE_WEB_BASE_URL` (your dashboard URL) and `VITE_POLICY_PUBLIC_KEYS` (`{"<keyId>":"<publicKeyHex>"}`) in `apps/extension/.env`, then `pnpm --filter @focusguard/extension build`. Zip the *contents* of `apps/extension/dist` for the Chrome Web Store, or share the folder for "Load unpacked". Keep the extension's public keys in step with the backend signing key (key rotation: keep the previous public key in the keyring).
 
+### Vercel (single project, backend + dashboard)
+
+The root [`vercel.json`](vercel.json) deploys both deployables from one Vercel project as Services. Set the Vercel project's **Root Directory** to the repository root (empty) and its Framework Preset to **Services**; do not point the project at `apps/backend` or override the install/build commands in the dashboard. Each service runs `pnpm install --frozen-lockfile` from the workspace root and builds the internal packages before its app:
+
+- `backend` (`apps/backend`, NestJS) is private and receives public traffic only on `/api/*`.
+- `web` (`apps/web`, Next.js) is private and receives every other path. The dashboard is client-rendered and calls `/api/v1` on the same origin through the `/api/*` rewrite.
+- `web` has a service binding to `backend`, injected as `BACKEND_URL` into its runtime functions. The current browser code does not need it; server-side Next.js code can use it to call the backend privately. Do not set `BACKEND_URL` manually.
+
+Configure the Vercel project's environment variables (secrets as Sensitive):
+
+- `DATABASE_URL` — the least-privilege `focusguard_app` connection. Run migrations and role provisioning separately with `MIGRATION_DATABASE_URL` before deploying; deployment does not migrate.
+- `JWT_ACCESS_SECRET`, `REFRESH_TOKEN_PEPPER` — 32+ byte random values.
+- `POLICY_SIGNING_KEY_ID`, `POLICY_SIGNING_PRIVATE_KEY`, `POLICY_SIGNING_PUBLIC_KEY` (plus the `POLICY_PREVIOUS_*` pair while rotating keys).
+- `CORS_ORIGINS` — `https://<your-domain>,chrome-extension://*` so the extension can call the API; the dashboard itself is same-origin.
+- `API_PUBLIC_URL` and `WEB_PUBLIC_URL` — set both to `https://<your-domain>` when you use a custom domain. If omitted, the backend derives them from `VERCEL_PROJECT_PRODUCTION_URL` or `VERCEL_URL` so the signed policy keeps the dashboard/API reachable.
+- `CLASSIFIER_PROVIDER` and its provider settings. Use `openai` with `CLASSIFIER_API_KEY`/`CLASSIFIER_MODEL` (or `heuristic`); `ollama` requires a publicly reachable `OLLAMA_BASE_URL` because Vercel Functions cannot reach your local machine.
+- `TRUST_PROXY_HOPS=1` behind Vercel's proxy so rate limiting uses the forwarded client IP.
+- Leave `NEXT_PUBLIC_BACKEND_URL` unset on Vercel: production builds default to the same-origin `/api/v1` path. Vercel supplies `PORT` to the backend; it falls back to `API_PORT` locally.
+
+Rebuild the extension with `VITE_API_BASE_URL=https://<your-domain>` and `VITE_WEB_BASE_URL=https://<your-domain>` after deploying. `GET /api/v1/health` is the readiness probe.
+
 ---
 
 ## Environment variables
@@ -226,15 +247,15 @@ Copied from [`.env.example`](.env.example). Important groups:
 | Group | Variables |
 |---|---|
 | Database | `DATABASE_URL` (app role), `MIGRATION_DATABASE_URL` (migrations/admin), `APP_DATABASE_USER`, `APP_DATABASE_PASSWORD`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` (local compose) |
-| API | `API_PORT`, `API_PUBLIC_URL`, `WEB_PUBLIC_URL`, `CORS_ORIGINS` |
+| API | `API_PORT`, `PORT` (Vercel Functions), `API_PUBLIC_URL`, `WEB_PUBLIC_URL`, `CORS_ORIGINS` |
 | Auth | `JWT_ACCESS_SECRET`, `REFRESH_TOKEN_PEPPER`, `ACCESS_TOKEN_TTL_SECONDS`, `REFRESH_TOKEN_TTL_DAYS` |
 | Policy signing | `POLICY_SIGNING_KEY_ID`, `POLICY_SIGNING_PRIVATE_KEY`, `POLICY_SIGNING_PUBLIC_KEY`, `POLICY_PREVIOUS_SIGNING_KEY_ID`, `POLICY_PREVIOUS_SIGNING_PUBLIC_KEY` |
 | Session | `EMERGENCY_COOLDOWN_SECONDS` (provisional, ADR-0009) |
 | Classifier | `CLASSIFIER_PROVIDER`, `CLASSIFIER_MODEL`, `CLASSIFIER_BASE_URL`, `CLASSIFIER_API_KEY`, `CLASSIFIER_TIMEOUT_MS`, `CLASSIFIER_MIN_CONFIDENCE`, `CLASSIFIER_DAILY_CALL_BUDGET`, `CLASSIFIER_DAILY_COST_BUDGET_USD`, `CLASSIFIER_INPUT_COST_PER_1K`, `CLASSIFIER_OUTPUT_COST_PER_1K`, `CLASSIFIER_RATE_LIMIT_PER_MINUTE`, `CLASSIFIER_KILL_SWITCH` |
-| Ollama | `OLLAMA_BASE_URL`, `OLLAMA_MODEL` |
+| Ollama | `OLLAMA_BASE_URL`, `OLLAMA_MODEL`, `OLLAMA_KEEP_ALIVE` |
 | Retention | `ACTIVITY_RETENTION_DAYS` (ADR-0010), `CLASSIFICATION_CACHE_TTL_DAYS` |
 | Observability | `SENTRY_DSN`, `LOG_LEVEL` |
-| Web | `BACKEND_URL` |
+| Web | `NEXT_PUBLIC_BACKEND_URL` (build-time), `BACKEND_URL` (Vercel binding, runtime-only) |
 | Extension (build only) | `VITE_API_BASE_URL`, `VITE_WEB_BASE_URL`, `VITE_POLICY_PUBLIC_KEYS` |
 
 `apps/backend/src/config/env.ts` loads `apps/backend/.env` first, then the repository-root `.env`, without overriding platform variables. The extension build reads `apps/extension/.env` and injects values with esbuild `define`.

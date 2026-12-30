@@ -1,6 +1,8 @@
 import type { ApiErrorBody } from '@focusguard/contracts';
 
-export const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL ?? 'http://localhost:4000';
+// Empty means the API is served from the same origin, which is how the Vercel
+// multi-service deployment exposes it through the /api/* rewrite.
+export const BACKEND_URL = process.env.NEXT_PUBLIC_BACKEND_URL ?? '';
 export const API_PREFIX = '/api/v1';
 
 export class ApiError extends Error {
@@ -62,16 +64,19 @@ type RequestOptions = {
 
 async function buildUrl(path: string, query?: RequestOptions['query']): Promise<string> {
   const base = BACKEND_URL.replace(/\/$/, '');
-  const baseUrl = new URL(base);
-  const localHosts = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
-  if (baseUrl.protocol !== 'https:' && !localHosts.has(baseUrl.hostname)) {
-    throw new Error('The FocusGuard API URL must use HTTPS.');
+  if (base) {
+    const baseUrl = new URL(base);
+    const localHosts = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+    if (baseUrl.protocol !== 'https:' && !localHosts.has(baseUrl.hostname)) {
+      throw new Error('The FocusGuard API URL must use HTTPS.');
+    }
   }
   const normalizedPath = path.startsWith('/') ? path : `/${path}`;
   const prefixedPath = normalizedPath.startsWith(API_PREFIX) ? normalizedPath : `${API_PREFIX}${normalizedPath}`;
-  const url = new URL(`${base}${prefixedPath}`);
-  if (query) for (const [k, v] of Object.entries(query)) if (v !== undefined) url.searchParams.set(k, String(v));
-  return url.toString();
+  const search = new URLSearchParams();
+  if (query) for (const [k, v] of Object.entries(query)) if (v !== undefined) search.set(k, String(v));
+  const queryString = search.toString();
+  return `${base}${prefixedPath}${queryString ? `?${queryString}` : ''}`;
 }
 
 async function parseError(response: Response): Promise<ApiError> {

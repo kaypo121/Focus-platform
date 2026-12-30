@@ -1,4 +1,4 @@
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Logger, type OnModuleInit } from '@nestjs/common';
 import { classifierOutputSchema } from '@focusguard/contracts';
 import { CONFIG, type AppConfig } from '../../../config/env';
 import {
@@ -26,19 +26,84 @@ import { buildUserPrompt, SYSTEM_PROMPT } from './classifier.prompt';
  *   CLASSIFIER_PROVIDER=ollama
  *   OLLAMA_BASE_URL=http://localhost:11434   # default
  *   OLLAMA_MODEL=llama3.2                   # any pulled model
+ *   OLLAMA_KEEP_ALIVE=30m                   # keep the model loaded between calls
  *   CLASSIFIER_TIMEOUT_MS=30000             # Ollama is slower than cloud APIs
+ *
+ * Loading llama3.2 from scratch can take far longer than the classifier
+ * timeout (especially on CPU-only hosts). To avoid turning the first request
+ * into a timeout, the model is preloaded asynchronously when the app starts
+ * and every request asks Ollama to keep it resident for OLLAMA_KEEP_ALIVE.
  */
 @Injectable()
-export class OllamaClassifierProvider implements ClassifierProvider {
+export class OllamaClassifierProvider implements ClassifierProvider, OnModuleInit {
   readonly name = 'ollama' as const; // public records report source 'llm'
   readonly usesLlm = true;
   readonly modelVersion: string;
 
+  private readonly logger = new Logger('OllamaClassifierProvider');
   private readonly baseUrl: string;
+  private readonly keepAlive: string;
 
   constructor(@Inject(CONFIG) private readonly config: AppConfig) {
     this.baseUrl = config.OLLAMA_BASE_URL.replace(/\/$/, '');
     this.modelVersion = config.OLLAMA_MODEL;
+    this.keepAlive = config.OLLAMA_KEEP_ALIVE || '30m';
+  }
+
+  /** Start preloading the model without blocking API startup. Safe to call more than once. */
+  onModuleInit(): void {
+    void this.warmUp();
+  }
+
+  private async warmUp(): Promise<void> {
+    const startedAt = Date.now();
+    const controller = new AbortController();
+    // A cold CPU model load can take minutes; the warm-up is not on the request path.
+    const timeout = setTimeout(() => controller.abort(), 300_000);
+    try {
+      const response = await fetch(`${this.baseUrl}/api/generate`, {
+        method: 'POST',
+        signal: controller.signal,
+        redirect: 'error',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          model: this.modelVersion,
+          prompt: '',
+          stream: false,
+          keep_alive: this.keepAlive,
+        }),
+      });
+      if (!response.ok) {
+        this.logger.warn(
+          JSON.stringify({
+            event: 'ollama_warmup_failed',
+            model: this.modelVersion,
+            status: response.status,
+            durationMs: Date.now() - startedAt,
+          }),
+        );
+        return;
+      }
+      await response.arrayBuffer().catch(() => undefined);
+      this.logger.log(
+        JSON.stringify({
+          event: 'ollama_warmup_completed',
+          model: this.modelVersion,
+          durationMs: Date.now() - startedAt,
+        }),
+      );
+    } catch (error) {
+      this.logger.warn(
+        JSON.stringify({
+          event: 'ollama_warmup_failed',
+          model: this.modelVersion,
+          errorType: error instanceof Error ? error.name : 'unknown',
+          durationMs: Date.now() - startedAt,
+        }),
+      );
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   async classify(input: ClassifierInput, signal: AbortSignal): Promise<ClassifierResult> {
@@ -55,6 +120,7 @@ export class OllamaClassifierProvider implements ClassifierProvider {
           model: this.modelVersion,
           stream: false,
           format: 'json',
+          keep_alive: this.keepAlive,
           options: {
             temperature: 0,
             num_predict: 220,

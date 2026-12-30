@@ -28,9 +28,9 @@ const envSchema = z.object({
   NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   API_PORT: z.coerce.number().int().min(1).max(65_535).default(4000),
-  API_PUBLIC_URL: z.string().url().default('http://localhost:4000'),
-  WEB_PUBLIC_URL: z.string().url().default('http://localhost:3000'),
-  CORS_ORIGINS: z.string().default('http://localhost:3000'),
+  API_PUBLIC_URL: z.string().url().optional(),
+  WEB_PUBLIC_URL: z.string().url().optional(),
+  CORS_ORIGINS: z.string().optional(),
   /** Number of trusted reverse-proxy hops (0 = direct connection; never trust raw X-Forwarded-For). */
   TRUST_PROXY_HOPS: z.coerce.number().int().min(0).max(10).default(0),
 
@@ -52,6 +52,16 @@ const envSchema = z.object({
   CLASSIFIER_BASE_URL: z.string().default('https://api.openai.com/v1'),
   OLLAMA_BASE_URL: z.string().default('http://localhost:11434'),
   OLLAMA_MODEL: z.string().default('llama3.2'),
+  /**
+   * How long Ollama keeps the model in memory after a request. Sent with every
+   * request so a cold model load (which can exceed the classifier timeout) never
+   * happens on a normal classification. Accepts values Ollama accepts, e.g.
+   * "30m", "2h", "-1" or "3600".
+   */
+  OLLAMA_KEEP_ALIVE: z
+    .string()
+    .regex(/^(-?\d+(\.\d+)?[smh](\d+[smh])*|-?\d+)$/, 'Expected an Ollama duration such as 30m, -1 or 3600')
+    .default('30m'),
   CLASSIFIER_API_KEY: z.string().optional().default(''),
   CLASSIFIER_TIMEOUT_MS: z.coerce.number().int().min(500).max(30_000).default(6000),
   CLASSIFIER_MIN_CONFIDENCE: z.coerce.number().min(0).max(1).default(0.6),
@@ -69,7 +79,10 @@ const envSchema = z.object({
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
 });
 
-export type AppConfig = z.infer<typeof envSchema> & {
+export type AppConfig = Omit<z.infer<typeof envSchema>, 'API_PUBLIC_URL' | 'WEB_PUBLIC_URL' | 'CORS_ORIGINS'> & {
+  API_PUBLIC_URL: string;
+  WEB_PUBLIC_URL: string;
+  CORS_ORIGINS: string;
   corsOrigins: string[];
   signingKeyId: string;
   signingPrivateKey: string;
@@ -79,6 +92,17 @@ export type AppConfig = z.infer<typeof envSchema> & {
 };
 
 export const CONFIG = 'APP_CONFIG';
+
+function vercelPublicOrigin(): string | undefined {
+  const raw = process.env.VERCEL_PROJECT_PRODUCTION_URL?.trim() || process.env.VERCEL_URL?.trim();
+  if (!raw) return undefined;
+  const candidate = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
+  try {
+    return new URL(candidate).origin;
+  } catch {
+    return undefined;
+  }
+}
 
 export function loadConfig(): AppConfig {
   loadEnvFiles();
@@ -100,9 +124,21 @@ export function loadConfig(): AppConfig {
     throw new Error('CLASSIFIER_API_KEY is required when CLASSIFIER_PROVIDER=openai in production');
   }
 
+  // On Vercel the dashboard and API share one public origin. Derive it from
+  // the platform host when explicit public URLs are not configured, so the
+  // signed policy keeps the dashboard/API reachable during a session.
+  const vercelOrigin = vercelPublicOrigin();
+  const apiPublicUrl = env.API_PUBLIC_URL ?? vercelOrigin ?? 'http://localhost:4000';
+  const webPublicUrl = env.WEB_PUBLIC_URL ?? vercelOrigin ?? 'http://localhost:3000';
+  const corsOriginsRaw = env.CORS_ORIGINS ?? vercelOrigin ?? 'http://localhost:3000';
+
   return {
     ...env,
-    corsOrigins: env.CORS_ORIGINS.split(',')
+    API_PUBLIC_URL: apiPublicUrl,
+    WEB_PUBLIC_URL: webPublicUrl,
+    CORS_ORIGINS: corsOriginsRaw,
+    corsOrigins: corsOriginsRaw
+      .split(',')
       .map((origin) => origin.trim())
       .filter(Boolean),
     signingKeyId: env.POLICY_SIGNING_KEY_ID,
