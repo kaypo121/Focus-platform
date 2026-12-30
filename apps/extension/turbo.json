@@ -1,0 +1,14 @@
+{
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "dependsOn": [
+        "@focusguard/contracts#build",
+        "@focusguard/policy-schema#build",
+        "@focusguard/policy-engine#build"
+      ],
+      "env": ["VITE_API_BASE_URL", "VITE_WEB_BASE_URL", "VITE_POLICY_PUBLIC_KEYS"],
+      "tags": ["!ci"]
+    }
+  }
+}

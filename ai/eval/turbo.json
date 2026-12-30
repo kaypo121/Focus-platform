@@ -1,0 +1,25 @@
+{
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "extends": false
+    },
+    "test": {
+      "extends": false
+    },
+    "typecheck": {
+      "dependsOn": ["$TURBO_EXTENDS$", "@focusguard/backend#build"]
+    },
+    "gate": {
+      "dependsOn": ["^build", "@focusguard/backend#build"],
+      "env": [
+        "CLASSIFIER_MIN_CONFIDENCE",
+        "EVAL_MAX_FALSE_BLOCK_RATE",
+        "EVAL_MAX_FALSE_ALLOW_RATE",
+        "EVAL_MIN_PRECISION",
+        "EVAL_TIMEOUT_MS"
+      ],
+      "tags": ["ci"]
+    }
+  }
+}

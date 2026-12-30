@@ -1,0 +1,8 @@
+{
+  "extends": ["//"],
+  "tasks": {
+    "build": {
+      "dependsOn": ["@focusguard/contracts#build", "@focusguard/policy-schema#build"]
+    }
+  }
+}
