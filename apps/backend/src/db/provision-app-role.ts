@@ -6,8 +6,13 @@ import { loadEnvFiles } from '../config/env';
  *
  * Uses MIGRATION_DATABASE_URL (owning/admin connection) and never stores a
  * credential in tracked files: the password comes from APP_DATABASE_PASSWORD.
- * Role attributes (NOSUPERUSER, NOBYPASSRLS) and DML-only grants are enforced
- * here as well as in migration 0008, so this is safe to re-run.
+ * Least-privilege attributes come from CREATE ROLE defaults here (and from
+ * migration 0008); on an existing role they are only verified, never rewritten.
+ * A managed owner such as Neon's neondb_owner is not a true superuser, and
+ * ALTER ROLE rejects an explicit SUPERUSER/NOSUPERUSER clause - as well as
+ * BYPASSRLS/CREATEDB clauses the owner does not hold - even when the value is
+ * unchanged. This script rotates the password and re-applies DML-only grants,
+ * so it is safe to re-run.
  */
 async function main(): Promise<void> {
   loadEnvFiles();
@@ -31,17 +36,19 @@ async function main(): Promise<void> {
   const client = postgres(adminUrl, { max: 1, prepare: false });
   try {
     await client.begin(async (tx) => {
-      const exists = await tx`select 1 from pg_roles where rolname = ${role}`;
+          const exists = await tx`select 1 from pg_roles where rolname = ${role}`;
+
       const [roleStmt] =
         exists.length === 0
           ? await tx`select format(
-              'create role %I login nosuperuser nobypassrls nocreatedb nocreaterole password %L',
+              'create role %I login password %L',
               ${role}::text, ${password}::text
             ) as stmt`
           : await tx`select format(
-              'alter role %I with login nosuperuser nobypassrls nocreatedb nocreaterole password %L',
+              'alter role %I with password %L',
               ${role}::text, ${password}::text
             ) as stmt`;
+
       await tx.unsafe(roleStmt!.stmt);
 
       const statements = await Promise.all([
@@ -80,11 +87,26 @@ async function main(): Promise<void> {
       select rolname, rolsuper, rolbypassrls, rolcreatedb, rolcreaterole, rolcanlogin
       from pg_roles where rolname = ${role}
     `;
-    if (!attrs || attrs.rolsuper || attrs.rolbypassrls || attrs.rolcreatedb || attrs.rolcreaterole) {
-      throw new Error(`Application role ${role} has unsafe attributes.`);
+    if (!attrs) {
+      throw new Error(`Application role ${role} was not found after provisioning.`);
+    }
+    const unsafeAttributes: string[] = [];
+    if (attrs.rolsuper) unsafeAttributes.push('rolsuper=true');
+    if (attrs.rolbypassrls) unsafeAttributes.push('rolbypassrls=true');
+    if (attrs.rolcreatedb) unsafeAttributes.push('rolcreatedb=true');
+    if (attrs.rolcreaterole) unsafeAttributes.push('rolcreaterole=true');
+    if (!attrs.rolcanlogin) unsafeAttributes.push('rolcanlogin=false');
+    if (unsafeAttributes.length > 0) {
+      // Deliberately do not run a privileged ALTER ROLE to repair this: on
+      // managed Postgres the owner may not be allowed to set those attributes.
+      throw new Error(
+        `Application role ${role} has unsafe or unexpected attributes: ${unsafeAttributes.join(', ')}. ` +
+          'Provisioning will not alter role attributes; inspect the role and migration 0008.',
+      );
     }
     console.log(
-      `Provisioned application role ${attrs.rolname} (superuser=${attrs.rolsuper}, bypassrls=${attrs.rolbypassrls}).`,
+      `Provisioned application role ${attrs.rolname} ` +
+        '(rolcanlogin=true, rolsuper=false, rolbypassrls=false, rolcreatedb=false, rolcreaterole=false).',
     );
   } finally {
     await client.end({ timeout: 5 });
