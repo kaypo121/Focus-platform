@@ -52,6 +52,7 @@ const envSchema = z.object({
   CLASSIFIER_BASE_URL: z.string().default('https://api.openai.com/v1'),
   OLLAMA_BASE_URL: z.string().default('http://localhost:11434'),
   OLLAMA_MODEL: z.string().default('llama3.2'),
+  OLLAMA_API_KEY: z.string().optional().default(''),
   /**
    * How long Ollama keeps the model in memory after a request. Sent with every
    * request so a cold model load (which can exceed the classifier timeout) never

@@ -261,7 +261,12 @@ export class StudyAiService {
           method: 'POST',
           signal: controller.signal,
           redirect: 'error',
-          headers: { 'content-type': 'application/json' },
+          headers: {
+            'content-type': 'application/json',
+            ...(this.config.OLLAMA_API_KEY
+              ? { authorization: `Bearer ${this.config.OLLAMA_API_KEY}` }
+              : {}),
+          },
           body: JSON.stringify({
             model: this.config.OLLAMA_MODEL,
             stream: false,

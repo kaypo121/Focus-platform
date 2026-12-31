@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { studyStrategySchema, studyUnderstandingSchema } from '@focusguard/contracts';
 import { RateLimitService } from '../../common/rate-limit.service';
 import type { AppConfig } from '../../config/env';
@@ -101,5 +101,88 @@ describe('StudyAiService deterministic fallback', () => {
     const outcome = await service.understand(USER_ID, { naturalLanguage: DATABASE_PROMPT, availableMinutesPerDay: 120 });
     expect(outcome.degraded).toBe(true);
     expect(outcome.warnings.length).toBeGreaterThan(0);
+  });
+});
+
+describe('StudyAiService Ollama authentication', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('sends Bearer authentication when OLLAMA_API_KEY is configured', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push({ url, init });
+
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            message: { content: '{}' },
+            prompt_eval_count: 10,
+            eval_count: 5,
+          }),
+        } as Response;
+      }),
+    );
+
+    const service = createService(
+      config({
+        CLASSIFIER_PROVIDER: 'ollama',
+        OLLAMA_API_KEY: 'test-ollama-secret',
+      }),
+    );
+
+    await service.understand(USER_ID, {
+      naturalLanguage: DATABASE_PROMPT,
+      availableMinutesPerDay: 120,
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.url).toBe('http://localhost:11434/api/chat');
+
+    const headers = calls[0]!.init?.headers as Record<string, string>;
+
+    expect(headers.authorization).toBe('Bearer test-ollama-secret');
+    expect(headers['content-type']).toBe('application/json');
+  });
+
+  it('does not send Authorization when OLLAMA_API_KEY is empty', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push({ url, init });
+
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            message: { content: '{}' },
+          }),
+        } as Response;
+      }),
+    );
+
+    const service = createService(
+      config({
+        CLASSIFIER_PROVIDER: 'ollama',
+        OLLAMA_API_KEY: '',
+      }),
+    );
+
+    await service.understand(USER_ID, {
+      naturalLanguage: DATABASE_PROMPT,
+      availableMinutesPerDay: 120,
+    });
+
+    expect(calls).toHaveLength(1);
+
+    const headers = calls[0]!.init?.headers as Record<string, string>;
+
+    expect(headers.authorization).toBeUndefined();
+    expect(headers['content-type']).toBe('application/json');
   });
 });

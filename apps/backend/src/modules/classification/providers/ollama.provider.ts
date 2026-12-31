@@ -43,11 +43,19 @@ export class OllamaClassifierProvider implements ClassifierProvider, OnModuleIni
   private readonly logger = new Logger('OllamaClassifierProvider');
   private readonly baseUrl: string;
   private readonly keepAlive: string;
+  private readonly requestHeaders: Record<string, string>;
 
   constructor(@Inject(CONFIG) private readonly config: AppConfig) {
     this.baseUrl = config.OLLAMA_BASE_URL.replace(/\/$/, '');
     this.modelVersion = config.OLLAMA_MODEL;
     this.keepAlive = config.OLLAMA_KEEP_ALIVE || '30m';
+
+    this.requestHeaders = {
+      'content-type': 'application/json',
+      ...(config.OLLAMA_API_KEY
+        ? { authorization: `Bearer ${config.OLLAMA_API_KEY}` }
+        : {}),
+    };
   }
 
   /** Start preloading the model without blocking API startup. Safe to call more than once. */
@@ -65,7 +73,7 @@ export class OllamaClassifierProvider implements ClassifierProvider, OnModuleIni
         method: 'POST',
         signal: controller.signal,
         redirect: 'error',
-        headers: { 'content-type': 'application/json' },
+        headers: this.requestHeaders,
         body: JSON.stringify({
           model: this.modelVersion,
           prompt: '',
@@ -115,7 +123,7 @@ export class OllamaClassifierProvider implements ClassifierProvider, OnModuleIni
         method: 'POST',
         signal,
         redirect: 'error',
-        headers: { 'content-type': 'application/json' },
+        headers: this.requestHeaders,
         body: JSON.stringify({
           model: this.modelVersion,
           stream: false,

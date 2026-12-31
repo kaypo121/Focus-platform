@@ -10,8 +10,9 @@ const config = {
   CLASSIFIER_MODEL: 'test-model',
   CLASSIFIER_INPUT_COST_PER_1K: 1,
   CLASSIFIER_OUTPUT_COST_PER_1K: 1,
-  OLLAMA_BASE_URL: 'http://ollama.test',
+    OLLAMA_BASE_URL: 'http://ollama.test',
   OLLAMA_MODEL: 'llama-test',
+  OLLAMA_API_KEY: '',
 } as AppConfig;
 
 const input = {
@@ -84,5 +85,93 @@ describe('OllamaClassifierProvider keep-alive', () => {
     const body = JSON.parse(String(calls[0]!.init?.body)) as Record<string, unknown>;
     expect(body.keep_alive).toBe('45m');
     expect(body.model).toBe('llama-test');
+  });
+});
+
+describe('OllamaClassifierProvider authentication', () => {
+  it('sends Bearer authentication when OLLAMA_API_KEY is configured', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push({ url, init });
+        return { ok: true, status: 200, json: async () => ollama(good) } as Response;
+      }),
+    );
+
+    const provider = new OllamaClassifierProvider({
+      ...config,
+      OLLAMA_API_KEY: 'test-ollama-secret',
+    } as AppConfig);
+
+    await provider.classify(input, new AbortController().signal);
+
+    expect(calls).toHaveLength(1);
+
+    const headers = calls[0]!.init?.headers as Record<string, string>;
+
+    expect(headers.authorization).toBe('Bearer test-ollama-secret');
+    expect(headers['content-type']).toBe('application/json');
+  });
+
+  it('does not send Authorization when OLLAMA_API_KEY is empty', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push({ url, init });
+        return { ok: true, status: 200, json: async () => ollama(good) } as Response;
+      }),
+    );
+
+    const provider = new OllamaClassifierProvider({
+      ...config,
+      OLLAMA_API_KEY: '',
+    } as AppConfig);
+
+    await provider.classify(input, new AbortController().signal);
+
+    expect(calls).toHaveLength(1);
+
+    const headers = calls[0]!.init?.headers as Record<string, string>;
+
+    expect(headers.authorization).toBeUndefined();
+    expect(headers['content-type']).toBe('application/json');
+  });
+
+  it('sends Bearer authentication during model warm-up', async () => {
+    const calls: Array<{ url: string; init?: RequestInit }> = [];
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        calls.push({ url, init });
+
+        return {
+          ok: true,
+          status: 200,
+          arrayBuffer: async () => new ArrayBuffer(0),
+        } as Response;
+      }),
+    );
+
+    const provider = new OllamaClassifierProvider({
+      ...config,
+      OLLAMA_API_KEY: 'test-ollama-secret',
+    } as AppConfig);
+
+    provider.onModuleInit();
+
+    await vi.waitFor(() => {
+      expect(calls).toHaveLength(1);
+    });
+
+    expect(calls[0]!.url).toBe('http://ollama.test/api/generate');
+
+    const headers = calls[0]!.init?.headers as Record<string, string>;
+
+    expect(headers.authorization).toBe('Bearer test-ollama-secret');
   });
 });
